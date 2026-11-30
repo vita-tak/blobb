@@ -1,18 +1,26 @@
 import * as THREE from "three";
 import type { Vec3 } from "@/game/core/direction";
-import type { GameState } from "@/game/core/step";
-import { ballCenter, cameraPose } from "./placement";
-import { BALL_RADIUS, createPlaceholders } from "./placeholders";
+import { cameraPose, followFactor } from "./placement";
+import { createPlaceholders } from "./placeholders";
+import type { View } from "./player";
+import type { Tuning } from "./tuning";
 
 export type Renderer = {
-  render(state: GameState): void;
   dispose(): void;
 };
 
-/** Draws the level into `container` and redraws only when asked to or when the container resizes. */
+// A long pause, such as a hidden tab, is played as one short frame instead of a jump.
+const MAX_FRAME_SECONDS = 0.1;
+
+/**
+ * Draws the level into `container` every frame. `nextView` moves the game on by `dt`
+ * seconds and says where the ball is; the camera follows it smoothly.
+ */
 export function createRenderer(
   container: HTMLElement,
   blockPositions: readonly Vec3[],
+  tuning: Tuning,
+  nextView: (dt: number, time: number) => View,
 ): Renderer {
   const placeholders = createPlaceholders();
   const scene = new THREE.Scene();
@@ -39,20 +47,44 @@ export function createRenderer(
   renderer.domElement.style.display = "block";
   container.appendChild(renderer.domElement);
 
-  let lastState: GameState | undefined;
+  const desiredPosition = new THREE.Vector3();
+  const desiredRotation = new THREE.Quaternion();
+  const lookAt = new THREE.Matrix4();
+  let lastTime: number | undefined;
 
-  function render(state: GameState) {
-    lastState = state;
-    const center = ballCenter(state.ball, BALL_RADIUS);
-    const pose = cameraPose(state.ball, center);
+  renderer.setAnimationLoop((timestamp: number) => {
+    const time = timestamp / 1000;
+    const dt = Math.min(time - (lastTime ?? time), MAX_FRAME_SECONDS);
 
-    ball.position.set(...center);
-    camera.position.set(...pose.position);
-    // The up vector must be set before lookAt, which uses it to orient the camera.
-    camera.up.set(...pose.up);
-    camera.lookAt(...pose.target);
+    const view = nextView(dt, time);
+    ball.position.copy(view.center);
+    ball.quaternion.copy(view.orientation);
+
+    const pose = cameraPose(
+      { up: toVec3(view.frame.up), forward: toVec3(view.frame.forward) },
+      toVec3(view.center),
+      tuning,
+    );
+    desiredPosition.set(...pose.position);
+    desiredRotation.setFromRotationMatrix(
+      lookAt.lookAt(
+        desiredPosition,
+        new THREE.Vector3(...pose.target),
+        new THREE.Vector3(...pose.up),
+      ),
+    );
+    if (lastTime === undefined) {
+      camera.position.copy(desiredPosition);
+      camera.quaternion.copy(desiredRotation);
+    } else {
+      const share = followFactor(tuning.cameraFollow, dt);
+      camera.position.lerp(desiredPosition, share);
+      camera.quaternion.slerp(desiredRotation, share);
+    }
+    lastTime = time;
+
     renderer.render(scene, camera);
-  }
+  });
 
   const resizeObserver = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = container;
@@ -60,17 +92,20 @@ export function createRenderer(
     renderer.setSize(clientWidth, clientHeight);
     camera.aspect = clientWidth / clientHeight;
     camera.updateProjectionMatrix();
-    if (lastState) render(lastState);
   });
   resizeObserver.observe(container);
 
   return {
-    render,
     dispose() {
+      renderer.setAnimationLoop(null);
       resizeObserver.disconnect();
       placeholders.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     },
   };
+}
+
+function toVec3({ x, y, z }: THREE.Vector3): Vec3 {
+  return [x, y, z];
 }

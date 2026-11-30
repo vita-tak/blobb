@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandFor, listenForCommands } from "@/game/input/keyboard";
+import { commandFor, listenToKeyboard } from "@/game/input/keyboard";
 
 function key(
   code: string,
@@ -44,24 +44,74 @@ describe("commandFor", () => {
   );
 });
 
-describe("listenForCommands", () => {
-  function pressKey(target: EventTarget, code: string) {
-    target.dispatchEvent(Object.assign(new Event("keydown"), key(code)));
+describe("listenToKeyboard", () => {
+  function dispatch(target: EventTarget, type: string, code: string) {
+    target.dispatchEvent(Object.assign(new Event(type), key(code)));
+  }
+
+  function record() {
+    const received: string[] = [];
+    const handlers = {
+      press: (command: string) => received.push(`press ${command}`),
+      release: (command: string) => received.push(`release ${command}`),
+      releaseAll: () => received.push("releaseAll"),
+    };
+    return { received, handlers };
   }
 
   it("should send commands to the listener until it stops listening", () => {
     const target = new EventTarget();
-    const received: string[] = [];
+    const { received, handlers } = record();
 
-    const stopListening = listenForCommands(target, (command) =>
-      received.push(command),
-    );
-    pressKey(target, "KeyW");
-    pressKey(target, "KeyQ");
-    pressKey(target, "KeyD");
+    const stopListening = listenToKeyboard(target, handlers);
+    dispatch(target, "keydown", "KeyW");
+    dispatch(target, "keydown", "KeyQ");
+    dispatch(target, "keydown", "KeyD");
     stopListening();
-    pressKey(target, "KeyW");
+    dispatch(target, "keydown", "KeyW");
 
-    expect(received).toEqual(["forward", "turnRight"]);
+    expect(received).toEqual(["press forward", "press turnRight"]);
   });
+
+  it("should report released keys", () => {
+    const target = new EventTarget();
+    const { received, handlers } = record();
+
+    listenToKeyboard(target, handlers);
+    dispatch(target, "keydown", "KeyW");
+    dispatch(target, "keyup", "KeyW");
+
+    expect(received).toEqual(["press forward", "release forward"]);
+  });
+
+  it("should release all keys when the window loses focus", () => {
+    const target = new EventTarget();
+    const { received, handlers } = record();
+
+    listenToKeyboard(target, handlers);
+    dispatch(target, "keydown", "KeyW");
+    target.dispatchEvent(new Event("blur"));
+
+    expect(received).toEqual(["press forward", "releaseAll"]);
+  });
+
+  it.each([".lil-gui", "input"])(
+    "should ignore keys typed into the tuning panel or a text field (%s)",
+    (selector) => {
+      // Stands in for a DOM element inside the panel or a text field.
+      class FakeElement extends EventTarget {
+        closest(selectors: string) {
+          return selectors.split(", ").includes(selector) ? this : null;
+        }
+      }
+      const element = new FakeElement();
+      const { received, handlers } = record();
+
+      listenToKeyboard(element, handlers);
+      dispatch(element, "keydown", "KeyW");
+      dispatch(element, "keyup", "KeyW");
+
+      expect(received).toEqual(["release forward"]);
+    },
+  );
 });

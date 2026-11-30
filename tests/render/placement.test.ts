@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { Vec3 } from "@/game/core/direction";
-import { ballCenter, cameraPose } from "@/game/render/placement";
+import { vectorOf, type Vec3 } from "@/game/core/direction";
+import type { Ball } from "@/game/core/step";
+import { ballCenter, cameraPose, damp } from "@/game/render/placement";
+
+const CAMERA = { cameraDistance: 4, cameraHeight: 3, cameraLookAhead: 1 };
+
+function frameOf(ball: Ball) {
+  return { up: vectorOf(ball.up), forward: vectorOf(ball.forward) };
+}
 
 function expectNear(actual: Vec3, expected: Vec3) {
   actual.forEach((value, i) => expect(value).toBeCloseTo(expected[i]));
@@ -30,7 +37,7 @@ describe("cameraPose", () => {
   it("should place the camera behind and above the ball", () => {
     const ball = { pos: [2, 0, 1], up: "+y", forward: "+x" } as const;
 
-    const pose = cameraPose(ball, [2, 0.9, 1]);
+    const pose = cameraPose(frameOf(ball), [2, 0.9, 1], CAMERA);
 
     expectNear(pose.position, [-2, 3.9, 1]);
   });
@@ -53,7 +60,7 @@ describe("cameraPose", () => {
   ] as const)(
     "should place the camera behind and above the ball on a $surface",
     ({ ball, center, expected }) => {
-      expectNear(cameraPose(ball, center).position, expected);
+      expectNear(cameraPose(frameOf(ball), center, CAMERA).position, expected);
     },
   );
 });
@@ -63,10 +70,34 @@ describe("cameraPose orientation", () => {
   const center: Vec3 = [3.1, 1, 1];
 
   it("should use the ball's up as the camera's up", () => {
-    expect(cameraPose(ball, center).up).toEqual([-1, 0, 0]);
+    expect(cameraPose(frameOf(ball), center, CAMERA).up).toEqual([-1, 0, 0]);
   });
 
   it("should aim the camera slightly ahead of the ball", () => {
-    expectNear(cameraPose(ball, center).target, [3.1, 2, 1]);
+    expectNear(cameraPose(frameOf(ball), center, CAMERA).target, [3.1, 2, 1]);
+  });
+});
+
+describe("damp", () => {
+  it("should move part of the way to the target each frame", () => {
+    const value = damp(0, 10, 5, 0.1);
+
+    expect(value).toBeGreaterThan(0);
+    expect(value).toBeLessThan(10);
+  });
+
+  it("should give the same result for one long frame as for two short ones", () => {
+    const oneFrame = damp(0, 10, 5, 0.1);
+    const twoFrames = damp(damp(0, 10, 5, 0.05), 10, 5, 0.05);
+
+    expect(twoFrames).toBeCloseTo(oneFrame, 10);
+  });
+
+  it("should never overshoot the target", () => {
+    for (const dt of [0.01, 0.1, 1, 10]) {
+      const value = damp(0, 10, 20, dt);
+      expect(value).toBeLessThanOrEqual(10);
+      expect(value).toBeGreaterThan(0);
+    }
   });
 });

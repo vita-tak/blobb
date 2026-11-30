@@ -21,15 +21,47 @@ export function commandFor(event: KeyInput): Command | undefined {
   return COMMANDS[event.code];
 }
 
-/** Calls onCommand for each key press that maps to a command. Returns a function that stops listening. */
-export function listenForCommands(
+// Keys typed into the tuning panel or a text field must not move the ball.
+const TYPING_TARGETS = ".lil-gui, input, textarea, select, [contenteditable]";
+
+function isTypingInto(target: EventTarget | null): boolean {
+  return (
+    target !== null &&
+    "closest" in target &&
+    typeof target.closest === "function" &&
+    target.closest(TYPING_TARGETS) !== null
+  );
+}
+
+export type KeyHandlers = {
+  press(command: Command): void;
+  release(command: Command): void;
+  releaseAll(): void;
+};
+
+/** Reports presses and releases of keys that map to a command. Returns a function that stops listening. */
+export function listenToKeyboard(
   target: EventTarget,
-  onCommand: (command: Command) => void,
+  handlers: KeyHandlers,
 ): () => void {
   const onKeyDown = (event: Event) => {
+    if (isTypingInto(event.target)) return;
     const command = commandFor(event as KeyboardEvent);
-    if (command) onCommand(command);
+    if (command) handlers.press(command);
   };
+  // A release is always reported, even with a modifier held, so no key gets stuck.
+  const onKeyUp = (event: Event) => {
+    const command = COMMANDS[(event as KeyboardEvent).code];
+    if (command) handlers.release(command);
+  };
+  // Key releases are not reported while the window is out of focus.
+  const onBlur = () => handlers.releaseAll();
   target.addEventListener("keydown", onKeyDown);
-  return () => target.removeEventListener("keydown", onKeyDown);
+  target.addEventListener("keyup", onKeyUp);
+  target.addEventListener("blur", onBlur);
+  return () => {
+    target.removeEventListener("keydown", onKeyDown);
+    target.removeEventListener("keyup", onKeyUp);
+    target.removeEventListener("blur", onBlur);
+  };
 }

@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import { createControls, type Controls } from "@/game/input/controls";
+
+const HOLD_TIME = 0.15;
+
+describe("controls", () => {
+  it("should give a pressed command as the next move", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("turnLeft", 0);
+
+    expect(controls.next(0)).toBe("turnLeft");
+  });
+
+  it("should keep only the latest press", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("turnLeft", 0);
+    controls.press("turnRight", 0.05);
+
+    expect(controls.next(0.1)).toBe("turnRight");
+    expect(controls.next(0.1)).toBeUndefined();
+  });
+
+  it("should keep giving forward while W is held", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+
+    expect(controls.next(0)).toBe("forward");
+    expect(controls.next(0.5)).toBe("forward");
+    expect(controls.next(1)).toBe("forward");
+  });
+
+  it("should stop giving forward when W is released", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.next(0);
+    controls.release("forward");
+
+    expect(controls.next(0.5)).toBeUndefined();
+  });
+
+  it("should give a queued turn before a held W", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.next(0);
+    controls.press("turnRight", 0.5);
+
+    expect(controls.next(0.6)).toBe("turnRight");
+    expect(controls.next(0.7)).toBe("forward");
+  });
+
+  it("should use up a queued W, but not a queued turn, when the ball rolls on", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.release("forward");
+    controls.takeQueuedForward();
+    expect(controls.next(0.1)).toBeUndefined();
+
+    controls.press("turnLeft", 0.2);
+    controls.takeQueuedForward();
+    expect(controls.next(0.3)).toBe("turnLeft");
+  });
+
+  it("should forget held keys when the window loses focus", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.next(0);
+    controls.releaseAll();
+
+    expect(controls.next(1)).toBeUndefined();
+  });
+});
+
+describe("controls.continuesForward", () => {
+  it.each([
+    {
+      situation: "W has been held for the hold time",
+      act: (c: Controls) => (c.press("forward", 0), c.next(0)),
+      time: HOLD_TIME,
+      expected: true,
+    },
+    {
+      situation: "W has been down for less than the hold time",
+      act: (c: Controls) => (c.press("forward", 0), c.next(0)),
+      time: HOLD_TIME - 0.01,
+      expected: false,
+    },
+    {
+      situation: "a new W press is queued",
+      act: (c: Controls) => (c.press("forward", 0), c.release("forward")),
+      time: 0.01,
+      expected: true,
+    },
+    {
+      situation: "a turn is queued while W is held",
+      act: (c: Controls) => (
+        c.press("forward", 0),
+        c.next(0),
+        c.press("turnLeft", 0.5)
+      ),
+      time: 0.6,
+      expected: false,
+    },
+    {
+      situation: "nothing is pressed",
+      act: () => {},
+      time: 1,
+      expected: false,
+    },
+  ])(
+    "should continue rolling only while W is held or forward is queued ($situation)",
+    ({ act, time, expected }) => {
+      const controls = createControls({ holdTime: HOLD_TIME });
+      act(controls);
+
+      expect(controls.continuesForward(time)).toBe(expected);
+    },
+  );
+});

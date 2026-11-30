@@ -19,8 +19,8 @@ export type Command = "forward" | "turnLeft" | "turnRight" | "turnAround";
 export type GameEvent =
   { type: "roll"; kind: RollKind } | { type: "turn"; turn: TurnKind };
 
-type RollKind = "flat" | "outerEdge" | "innerCorner";
-type TurnKind = "left" | "right" | "around";
+export type RollKind = "flat" | "outerEdge" | "innerCorner";
+export type TurnKind = "left" | "right" | "around";
 
 export type StepResult = {
   state: GameState;
