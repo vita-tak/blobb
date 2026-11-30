@@ -1,6 +1,8 @@
 export type Vec3 = readonly [number, number, number];
 
-export type Direction = "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
+export const DIRECTIONS = ["+x", "-x", "+y", "-y", "+z", "-z"] as const;
+
+export type Direction = (typeof DIRECTIONS)[number];
 
 const VECTORS: Record<Direction, Vec3> = {
   "+x": [1, 0, 0],
@@ -12,7 +14,7 @@ const VECTORS: Record<Direction, Vec3> = {
 };
 
 function toDirection(vector: Vec3): Direction {
-  const direction = (Object.keys(VECTORS) as Direction[]).find((d) =>
+  const direction = DIRECTIONS.find((d) =>
     VECTORS[d].every((component, i) => component === vector[i]),
   );
   if (!direction)
