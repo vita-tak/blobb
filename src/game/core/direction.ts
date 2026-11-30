@@ -13,6 +13,10 @@ const VECTORS: Record<Direction, Vec3> = {
   "-z": [0, 0, -1],
 };
 
+export function vectorOf(direction: Direction): Vec3 {
+  return VECTORS[direction];
+}
+
 function toDirection(vector: Vec3): Direction {
   const direction = DIRECTIONS.find((d) =>
     VECTORS[d].every((component, i) => component === vector[i]),
