@@ -1,0 +1,5 @@
+.next
+bun.lock
+next-env.d.ts
+# Contains a block that next dev writes and re-adds.
+AGENTS.md
