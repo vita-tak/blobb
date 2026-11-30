@@ -55,6 +55,8 @@ describe("listenToKeyboard", () => {
       press: (command: string) => received.push(`press ${command}`),
       release: (command: string) => received.push(`release ${command}`),
       releaseAll: () => received.push("releaseAll"),
+      pressLook: (key: string) => received.push(`look ${key}`),
+      releaseLook: (key: string) => received.push(`stop looking ${key}`),
     };
     return { received, handlers };
   }
@@ -114,4 +116,32 @@ describe("listenToKeyboard", () => {
       expect(received).toEqual(["release forward"]);
     },
   );
+
+  it("should report held and released arrows, ignoring repeats from a held arrow", () => {
+    const target = new EventTarget();
+    const { received, handlers } = record();
+
+    listenToKeyboard(target, handlers);
+    dispatch(target, "keydown", "ArrowLeft");
+    target.dispatchEvent(
+      Object.assign(new Event("keydown"), key("ArrowLeft", { repeat: true })),
+    );
+    dispatch(target, "keyup", "ArrowLeft");
+
+    expect(received).toEqual(["look left", "stop looking left"]);
+  });
+
+  it("should stop arrow keys from scrolling the page", () => {
+    const target = new EventTarget();
+    const { handlers } = record();
+    listenToKeyboard(target, handlers);
+
+    const arrow = Object.assign(
+      new Event("keydown", { cancelable: true }),
+      key("ArrowDown"),
+    );
+    target.dispatchEvent(arrow);
+
+    expect(arrow.defaultPrevented).toBe(true);
+  });
 });

@@ -1,4 +1,5 @@
 import type { Command } from "@/game/core/step";
+import type { LookKey } from "./controls";
 
 export type KeyInput = Pick<
   KeyboardEvent,
@@ -13,8 +14,16 @@ const COMMANDS: Partial<Record<string, Command>> = {
   KeyD: "turnRight",
 };
 
+const LOOK_KEYS: Partial<Record<string, LookKey>> = {
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  ArrowUp: "up",
+  ArrowDown: "down",
+};
+
 export function commandFor(event: KeyInput): Command | undefined {
-  // One press is one move; holding a key is decided in M4.
+  // One press is one move. Holding W is handled by the controls, which know how long it
+  // has been down, so the browser's repeated presses would only add extra moves.
   if (event.repeat) return undefined;
   // Leave browser shortcuts such as Ctrl+W alone.
   if (event.ctrlKey || event.altKey || event.metaKey) return undefined;
@@ -37,22 +46,36 @@ export type KeyHandlers = {
   press(command: Command): void;
   release(command: Command): void;
   releaseAll(): void;
+  pressLook(key: LookKey): void;
+  releaseLook(key: LookKey): void;
 };
 
-/** Reports presses and releases of keys that map to a command. Returns a function that stops listening. */
+/** Reports presses and releases of game keys. Returns a function that stops listening. */
 export function listenToKeyboard(
   target: EventTarget,
   handlers: KeyHandlers,
 ): () => void {
   const onKeyDown = (event: Event) => {
     if (isTypingInto(event.target)) return;
-    const command = commandFor(event as KeyboardEvent);
+    const keyEvent = event as KeyboardEvent;
+    const lookKey = LOOK_KEYS[keyEvent.code];
+    if (lookKey) {
+      // Arrow keys would otherwise scroll the page.
+      event.preventDefault();
+      // A repeat from a held arrow must not start looking again after a move stopped it.
+      if (!keyEvent.repeat) handlers.pressLook(lookKey);
+      return;
+    }
+    const command = commandFor(keyEvent);
     if (command) handlers.press(command);
   };
   // A release is always reported, even with a modifier held, so no key gets stuck.
   const onKeyUp = (event: Event) => {
-    const command = COMMANDS[(event as KeyboardEvent).code];
+    const { code } = event as KeyboardEvent;
+    const command = COMMANDS[code];
     if (command) handlers.release(command);
+    const lookKey = LOOK_KEYS[code];
+    if (lookKey) handlers.releaseLook(lookKey);
   };
   // Key releases are not reported while the window is out of focus.
   const onBlur = () => handlers.releaseAll();

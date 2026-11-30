@@ -124,4 +124,24 @@ describe("player", () => {
     expect(player.state.ball.pos[0]).toBe(stop!.pos[0]);
     expect(player.state.ball.pos[2]).toBeGreaterThan(1);
   });
+
+  it("should stop looking when the ball starts rolling, but not on each new tile", () => {
+    const controls = createControls(DEFAULTS);
+    const player = createPlayer(floor(), controls, DEFAULTS, 0.4);
+    const run = (from: number, to: number) => {
+      for (let time = from; time < to; time += FRAME)
+        player.update(FRAME, time);
+    };
+
+    controls.pressLook("left");
+    controls.press("forward", 0);
+    run(0, 0.1);
+    expect(controls.look().sideways).toBe(0);
+
+    // Looking again while W is held and the ball rolls on over several tiles.
+    controls.pressLook("left");
+    run(0.1, 1.2);
+    expect(player.state.ball.pos[0]).toBeGreaterThan(2);
+    expect(controls.look().sideways).toBe(1);
+  });
 });

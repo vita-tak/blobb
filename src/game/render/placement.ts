@@ -1,11 +1,28 @@
+import type { BlockSet } from "@/game/core/blocks";
 import { vectorOf, type Vec3 } from "@/game/core/direction";
 import type { Ball } from "@/game/core/step";
+import { isClear } from "./lineOfSight";
 
 export type CameraTuning = {
   cameraDistance: number;
   cameraHeight: number;
   cameraLookAhead: number;
+  /** Degrees the camera swings around the ball when looking fully left or right. */
+  lookSideways: number;
+  /** Degrees above the ball's floor the camera rises to when looking fully up. */
+  lookUpElevation: number;
+  /** Degrees above the ball's floor the camera sinks to when looking fully down. */
+  lookDownElevation: number;
+  /** Extra tiles ahead the camera aims at when looking fully down. */
+  lookDownAhead: number;
+  /** How close a block may come to the line from the camera to the ball. */
+  sightMargin: number;
 };
+
+/** How far the player is looking around, each from -1 to 1. Positive is left and up. */
+export type Look = { sideways: number; vertical: number };
+
+const AHEAD: Look = { sideways: 0, vertical: 0 };
 
 /** The ball's up and forward. They are vectors, since they turn smoothly during a move. */
 export type FrameVectors = { up: Vec3; forward: Vec3 };
@@ -27,13 +44,106 @@ export function cameraPose(
   frame: FrameVectors,
   center: Vec3,
   tuning: CameraTuning,
+  look: Look = AHEAD,
 ): CameraPose {
-  const behind = along(center, frame.forward, -tuning.cameraDistance);
+  return poseAt(viewFor(frame, tuning, look), frame.up, center);
+}
+
+// The highest the camera is lifted when a block hides the ball. Short of straight above,
+// so that the view direction never lines up with the ball's up.
+const MAX_LIFT = degrees(85);
+const LIFT_STEP = degrees(5);
+// When lifting is not enough, the camera moves in this far at most, in steps.
+const MIN_DISTANCE = 1;
+const CLOSER_STEP = 0.25;
+
+/**
+ * Like `cameraPose`, but moved so that no block hides the ball: first lifted over the
+ * ball step by step, then, if that is not enough, moved closer to it.
+ */
+export function clearCameraPose(
+  frame: FrameVectors,
+  center: Vec3,
+  tuning: CameraTuning,
+  look: Look,
+  blocks: BlockSet,
+): CameraPose {
+  let view = viewFor(frame, tuning, look);
+  const pose = () => poseAt(view, frame.up, center);
+  const hidden = () =>
+    !isClear(blocks, pose().position, center, tuning.sightMargin);
+
+  while (hidden() && view.elevation < MAX_LIFT) {
+    view = {
+      ...view,
+      elevation: Math.min(view.elevation + LIFT_STEP, MAX_LIFT),
+    };
+  }
+  while (hidden() && view.distance > MIN_DISTANCE) {
+    view = {
+      ...view,
+      distance: Math.max(view.distance - CLOSER_STEP, MIN_DISTANCE),
+    };
+  }
+  return pose();
+}
+
+type View = {
+  forward: Vec3;
+  distance: number;
+  /** Radians above the ball's floor. */
+  elevation: number;
+  lookAhead: number;
+};
+
+function viewFor(frame: FrameVectors, tuning: CameraTuning, look: Look): View {
+  // Looking sideways turns the view around the ball's up, as a turn would.
+  const forward = rotate(
+    frame.forward,
+    frame.up,
+    degrees(look.sideways * tuning.lookSideways),
+  );
+  // Distance and elevation describe the same place as "distance behind" and "height above",
+  // but let looking up swing the camera over the ball at a steady distance.
+  const resting = Math.atan2(tuning.cameraHeight, tuning.cameraDistance);
+  const limit =
+    look.vertical > 0 ? tuning.lookUpElevation : tuning.lookDownElevation;
   return {
-    position: along(behind, frame.up, tuning.cameraHeight),
-    target: along(center, frame.forward, tuning.cameraLookAhead),
-    up: frame.up,
+    forward,
+    distance: Math.hypot(tuning.cameraDistance, tuning.cameraHeight),
+    elevation: resting + Math.abs(look.vertical) * (degrees(limit) - resting),
+    lookAhead:
+      tuning.cameraLookAhead +
+      Math.max(-look.vertical, 0) * tuning.lookDownAhead,
   };
+}
+
+function poseAt(view: View, up: Vec3, center: Vec3): CameraPose {
+  const { forward, distance, elevation, lookAhead } = view;
+  const behind = along(center, forward, -distance * Math.cos(elevation));
+  return {
+    position: along(behind, up, distance * Math.sin(elevation)),
+    target: along(center, forward, lookAhead),
+    up,
+  };
+}
+
+/** Rotates `vector` by `angle` radians around the unit vector `axis` (Rodrigues' formula). */
+function rotate(vector: Vec3, axis: Vec3, angle: number): Vec3 {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const [ax, ay, az] = axis;
+  const [vx, vy, vz] = vector;
+  const keep = (ax * vx + ay * vy + az * vz) * (1 - cos);
+  return [
+    vx * cos + (ay * vz - az * vy) * sin + ax * keep,
+    vy * cos + (az * vx - ax * vz) * sin + ay * keep,
+    vz * cos + (ax * vy - ay * vx) * sin + az * keep,
+  ];
+}
+
+function degrees(value: number): number {
+  return (value * Math.PI) / 180;
 }
 
 function along(point: Vec3, direction: Vec3, distance: number): Vec3 {

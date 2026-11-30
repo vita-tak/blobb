@@ -30,7 +30,11 @@ export function createGame(container: HTMLElement): Game {
     tuning,
     (dt, time) => {
       player.update(dt, time);
-      return player.view();
+      return {
+        ...player.view(),
+        look: controls.look(),
+        blocks: player.state.blocks,
+      };
     },
   );
 
@@ -40,6 +44,8 @@ export function createGame(container: HTMLElement): Game {
     press: (command) => controls.press(command, now()),
     release: (command) => controls.release(command),
     releaseAll: () => controls.releaseAll(),
+    pressLook: (key) => controls.pressLook(key),
+    releaseLook: (key) => controls.releaseLook(key),
   });
 
   let disposed = false;

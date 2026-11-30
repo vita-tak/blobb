@@ -123,3 +123,38 @@ describe("controls.continuesForward", () => {
     },
   );
 });
+
+describe("controls.look", () => {
+  it("should look towards held arrows and stop when they are released", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.pressLook("left");
+    controls.pressLook("down");
+    expect(controls.look()).toEqual({ sideways: 1, vertical: -1 });
+
+    controls.releaseLook("left");
+    controls.releaseLook("down");
+    expect(controls.look()).toEqual({ sideways: 0, vertical: 0 });
+  });
+
+  it("should stop looking when a move starts until the arrow is pressed again", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.pressLook("right");
+    controls.stopLooking();
+    // The arrow is still held, but the camera glides back.
+    expect(controls.look()).toEqual({ sideways: 0, vertical: 0 });
+
+    controls.pressLook("right");
+    expect(controls.look()).toEqual({ sideways: -1, vertical: 0 });
+  });
+
+  it("should forget held arrows when the window loses focus", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.pressLook("up");
+    controls.releaseAll();
+
+    expect(controls.look()).toEqual({ sideways: 0, vertical: 0 });
+  });
+});

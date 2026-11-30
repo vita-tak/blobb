@@ -25,6 +25,14 @@ export function openTuningPanel(tuning: Tuning): () => void {
   camera.add(tuning, "cameraHeight", 0, 10, 0.1).name("Height above");
   camera.add(tuning, "cameraLookAhead", -2, 5, 0.1).name("Look ahead");
   camera.add(tuning, "cameraFollow", 1, 40, 0.5).name("Follow tightness");
+  camera.add(tuning, "sightMargin", 0, 0.5, 0.01).name("Sight margin");
+
+  const looking = gui.addFolder("Looking (arrow keys)");
+  looking.add(tuning, "lookSideways", 0, 180, 1).name("Sideways (degrees)");
+  looking.add(tuning, "lookUpElevation", 0, 85, 1).name("Up to (degrees)");
+  looking.add(tuning, "lookDownElevation", 0, 85, 1).name("Down to (degrees)");
+  looking.add(tuning, "lookDownAhead", 0, 6, 0.1).name("Extra ahead when down");
+  looking.add(tuning, "lookFollow", 1, 30, 0.5).name("Glide speed");
 
   gui.onChange(() => localStorage.setItem(STORAGE_KEY, JSON.stringify(tuning)));
 
@@ -46,7 +54,7 @@ export function openTuningPanel(tuning: Tuning): () => void {
   return () => gui.destroy();
 }
 
-// Only known numeric settings are taken, so an old or broken entry cannot break the game.
+// Only known settings of the right type are taken, so an old or broken entry cannot break the game.
 function loadSaved(): Partial<Tuning> {
   try {
     const saved: unknown = JSON.parse(
@@ -55,7 +63,9 @@ function loadSaved(): Partial<Tuning> {
     if (typeof saved !== "object" || saved === null) return {};
     return Object.fromEntries(
       Object.entries(saved).filter(
-        ([key, value]) => key in DEFAULT_TUNING && typeof value === "number",
+        ([key, value]) =>
+          key in DEFAULT_TUNING &&
+          typeof value === typeof DEFAULT_TUNING[key as keyof Tuning],
       ),
     );
   } catch {

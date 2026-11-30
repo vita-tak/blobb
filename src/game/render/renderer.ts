@@ -1,9 +1,13 @@
 import * as THREE from "three";
+import type { BlockSet } from "@/game/core/blocks";
 import type { Vec3 } from "@/game/core/direction";
-import { cameraPose, followFactor } from "./placement";
+import { clearCameraPose, damp, followFactor, type Look } from "./placement";
 import { createPlaceholders } from "./placeholders";
 import type { View } from "./player";
 import type { Tuning } from "./tuning";
+
+/** What the game says each frame: where the ball is, where the player looks, and the blocks. */
+export type Frame = View & { look: Look; blocks: BlockSet };
 
 export type Renderer = {
   dispose(): void;
@@ -13,14 +17,14 @@ export type Renderer = {
 const MAX_FRAME_SECONDS = 0.1;
 
 /**
- * Draws the level into `container` every frame. `nextView` moves the game on by `dt`
+ * Draws the level into `container` every frame. `nextFrame` moves the game on by `dt`
  * seconds and says where the ball is; the camera follows it smoothly.
  */
 export function createRenderer(
   container: HTMLElement,
   blockPositions: readonly Vec3[],
   tuning: Tuning,
-  nextView: (dt: number, time: number) => View,
+  nextFrame: (dt: number, time: number) => Frame,
 ): Renderer {
   const placeholders = createPlaceholders();
   const scene = new THREE.Scene();
@@ -33,9 +37,9 @@ export function createRenderer(
   sun.position.set(3, 5, 2);
   scene.add(sun);
 
-  for (const [x, y, z] of blockPositions) {
+  for (const position of blockPositions) {
     const block = placeholders.createBlock();
-    block.position.set(x, y, z);
+    block.position.set(...position);
     scene.add(block);
   }
   const ball = placeholders.createBall();
@@ -51,20 +55,36 @@ export function createRenderer(
   const desiredRotation = new THREE.Quaternion();
   const lookAt = new THREE.Matrix4();
   let lastTime: number | undefined;
+  // The look glides towards where the arrow keys point.
+  const look: Look = { sideways: 0, vertical: 0 };
 
   renderer.setAnimationLoop((timestamp: number) => {
     const time = timestamp / 1000;
     const dt = Math.min(time - (lastTime ?? time), MAX_FRAME_SECONDS);
 
-    const view = nextView(dt, time);
-    ball.position.copy(view.center);
-    ball.quaternion.copy(view.orientation);
+    const frame = nextFrame(dt, time);
+    ball.position.copy(frame.center);
+    ball.quaternion.copy(frame.orientation);
 
-    const pose = cameraPose(
-      { up: toVec3(view.frame.up), forward: toVec3(view.frame.forward) },
-      toVec3(view.center),
-      tuning,
+    look.sideways = damp(
+      look.sideways,
+      frame.look.sideways,
+      tuning.lookFollow,
+      dt,
     );
+    look.vertical = damp(
+      look.vertical,
+      frame.look.vertical,
+      tuning.lookFollow,
+      dt,
+    );
+    const ballFrame = {
+      up: toVec3(frame.frame.up),
+      forward: toVec3(frame.frame.forward),
+    };
+    const center = toVec3(frame.center);
+    // Lifted over the ball, or moved closer, whenever a block would hide it.
+    const pose = clearCameraPose(ballFrame, center, tuning, look, frame.blocks);
     desiredPosition.set(...pose.position);
     desiredRotation.setFromRotationMatrix(
       lookAt.lookAt(

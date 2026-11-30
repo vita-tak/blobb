@@ -20,6 +20,8 @@ export type MoveSource = {
   next(time: number): Command | undefined;
   continuesForward(time: number): boolean;
   takeQueuedForward(): void;
+  /** Called when the ball starts rolling from rest, so the view glides back. */
+  stopLooking(): void;
 };
 
 export type PlayerTuning = SpeedTuning & {
@@ -76,6 +78,7 @@ export function createPlayer(
   function startNext(time: number) {
     const command = source.next(time);
     if (command === "forward") {
+      source.stopLooking();
       startRoll(0, 0);
     } else if (command) {
       move = { kind: "turn", from: state.ball, elapsed: 0 };
