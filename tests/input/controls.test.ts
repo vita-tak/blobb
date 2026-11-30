@@ -66,6 +66,31 @@ describe("controls", () => {
     expect(controls.next(0.3)).toBe("turnLeft");
   });
 
+  it("should not continue rolling when a jump is queued", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.next(0);
+    controls.press("jump", 0.5);
+
+    expect(controls.continuesForward(0.6)).toBe(false);
+    expect(controls.next(0.6)).toBe("jump");
+  });
+
+  it("should forget queued moves, a held W and held arrows when reset", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.next(0);
+    controls.pressLook("left");
+    controls.press("turnRight", 0.5);
+    controls.reset();
+
+    expect(controls.next(1)).toBeUndefined();
+    expect(controls.continuesForward(1)).toBe(false);
+    expect(controls.look()).toEqual({ sideways: 0, vertical: 0 });
+  });
+
   it("should forget held keys when the window loses focus", () => {
     const controls = createControls({ holdTime: HOLD_TIME });
 
@@ -156,5 +181,79 @@ describe("controls.look", () => {
     controls.releaseAll();
 
     expect(controls.look()).toEqual({ sideways: 0, vertical: 0 });
+  });
+});
+
+describe("controls for jumping", () => {
+  it("should report W as down from the moment it is pressed until it is released", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    expect(controls.isForwardDown()).toBe(false);
+    controls.press("forward", 0);
+    expect(controls.isForwardDown()).toBe(true);
+    controls.release("forward");
+    expect(controls.isForwardDown()).toBe(false);
+  });
+
+  it("should not report W as down after a reset until it is pressed again", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+    controls.reset();
+
+    expect(controls.isForwardDown()).toBe(false);
+  });
+
+  it("should use up a queued jump, and only a jump", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("turnLeft", 0);
+    expect(controls.takeQueuedJump()).toBe(false);
+    expect(controls.next(0)).toBe("turnLeft");
+
+    controls.press("jump", 1);
+    expect(controls.takeQueuedJump()).toBe(true);
+    expect(controls.next(1)).toBeUndefined();
+  });
+
+  it("should keep a queued jump when W is pressed after it", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("jump", 0);
+    controls.press("forward", 0.05);
+
+    expect(controls.next(0.1)).toBe("jump");
+    // W still counts as down, so the jump can go forward.
+    expect(controls.isForwardDown()).toBe(true);
+  });
+
+  it.each(["turnLeft", "turnRight", "turnAround"] as const)(
+    "should let %s replace a queued jump",
+    (turn) => {
+      const controls = createControls({ holdTime: HOLD_TIME });
+
+      controls.press("jump", 0);
+      controls.press(turn, 0.05);
+
+      expect(controls.next(0.1)).toBe(turn);
+    },
+  );
+
+  it("should tell whether a jump is queued without using it up", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    expect(controls.hasQueuedJump()).toBe(false);
+    controls.press("jump", 0);
+    expect(controls.hasQueuedJump()).toBe(true);
+    expect(controls.next(0)).toBe("jump");
+  });
+
+  it("should count W as held only once it has been down for the hold time", () => {
+    const controls = createControls({ holdTime: HOLD_TIME });
+
+    controls.press("forward", 0);
+
+    expect(controls.isForwardHeld(HOLD_TIME - 0.01)).toBe(false);
+    expect(controls.isForwardHeld(HOLD_TIME)).toBe(true);
   });
 });

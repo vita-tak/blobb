@@ -53,13 +53,17 @@ export function cameraPose(
 // so that the view direction never lines up with the ball's up.
 const MAX_LIFT = degrees(85);
 const LIFT_STEP = degrees(5);
-// When lifting is not enough, the camera moves in this far at most, in steps.
+// When lifting is not enough, in a low space such as a corridor one tile high, the camera
+// is lowered towards the ball's height in these steps, keeping its distance behind.
+const LOWER_STEP = 0.05;
+// When neither is enough, the camera moves in this far at most, in steps.
 const MIN_DISTANCE = 1;
 const CLOSER_STEP = 0.25;
 
 /**
- * Like `cameraPose`, but moved so that no block hides the ball: first lifted over the
- * ball step by step, then, if that is not enough, moved closer to it.
+ * Like `cameraPose`, but moved so that no block hides the ball: first lifted over the ball
+ * step by step; if that is not enough, lowered towards the ball's height while staying the
+ * usual distance behind; and if that is not enough either, lifted again and moved closer.
  */
 export function clearCameraPose(
   frame: FrameVectors,
@@ -68,24 +72,41 @@ export function clearCameraPose(
   look: Look,
   blocks: BlockSet,
 ): CameraPose {
-  let view = viewFor(frame, tuning, look);
-  const pose = () => poseAt(view, frame.up, center);
-  const hidden = () =>
-    !isClear(blocks, pose().position, center, tuning.sightMargin);
+  const isVisible = (view: View) =>
+    isClear(
+      blocks,
+      poseAt(view, frame.up, center).position,
+      center,
+      tuning.sightMargin,
+    );
+  const resting = viewFor(frame, tuning, look);
 
-  while (hidden() && view.elevation < MAX_LIFT) {
-    view = {
-      ...view,
-      elevation: Math.min(view.elevation + LIFT_STEP, MAX_LIFT),
+  let lifted = resting;
+  while (!isVisible(lifted) && lifted.elevation < MAX_LIFT) {
+    lifted = {
+      ...lifted,
+      elevation: Math.min(lifted.elevation + LIFT_STEP, MAX_LIFT),
     };
   }
-  while (hidden() && view.distance > MIN_DISTANCE) {
-    view = {
-      ...view,
-      distance: Math.max(view.distance - CLOSER_STEP, MIN_DISTANCE),
+  if (isVisible(lifted)) return poseAt(lifted, frame.up, center);
+
+  for (let height = tuning.cameraHeight; height >= 0; height -= LOWER_STEP) {
+    const lowered = {
+      ...resting,
+      distance: Math.hypot(tuning.cameraDistance, height),
+      elevation: Math.atan2(height, tuning.cameraDistance),
+    };
+    if (isVisible(lowered)) return poseAt(lowered, frame.up, center);
+  }
+
+  let closer = lifted;
+  while (!isVisible(closer) && closer.distance > MIN_DISTANCE) {
+    closer = {
+      ...closer,
+      distance: Math.max(closer.distance - CLOSER_STEP, MIN_DISTANCE),
     };
   }
-  return pose();
+  return poseAt(closer, frame.up, center);
 }
 
 type View = {
@@ -167,4 +188,30 @@ export function damp(
   dt: number,
 ): number {
   return current + (target - current) * followFactor(rate, dt);
+}
+
+/**
+ * One frame of the camera following `desired`: a damped step, shortened when needed so the
+ * camera never moves more than `maxSpeed` faster than the ball itself (`ballSpeed`). It
+ * keeps up with a fast ball, but when the wanted place jumps (for example on the way out of
+ * a corridor) it glides over instead of sweeping across.
+ */
+export function followStep(
+  current: Vec3,
+  desired: Vec3,
+  rate: number,
+  maxSpeed: number,
+  dt: number,
+  ballSpeed = 0,
+): Vec3 {
+  const share = followFactor(rate, dt);
+  const step = [0, 1, 2].map((i) => (desired[i] - current[i]) * share);
+  const length = Math.hypot(...step);
+  const limit = (maxSpeed + ballSpeed) * dt;
+  const scale = length > limit ? limit / length : 1;
+  return [
+    current[0] + step[0] * scale,
+    current[1] + step[1] * scale,
+    current[2] + step[2] * scale,
+  ];
 }

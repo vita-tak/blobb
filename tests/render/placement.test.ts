@@ -6,6 +6,7 @@ import {
   cameraPose,
   clearCameraPose,
   damp,
+  followStep,
 } from "@/game/render/placement";
 import { isClear } from "@/game/render/lineOfSight";
 import { testLevelBlocks } from "./helpers";
@@ -198,6 +199,72 @@ describe("clearCameraPose", () => {
   });
 });
 
+describe("clearCameraPose in the test level", () => {
+  const blocks = testLevelBlocks();
+  const ahead = { sideways: 0, vertical: 0 };
+
+  // Distance from the ball and the angle above the ball's floor, measured along its up.
+  function distanceAndAngle(ball: Ball) {
+    const frame = frameOf(ball);
+    const center = ballCenter(ball, 0.4);
+    const pose = clearCameraPose(frame, center, CAMERA, ahead, blocks);
+    const offset = pose.position.map((v, i) => v - center[i]);
+    const above = offset.reduce((sum, v, i) => sum + v * frame.up[i], 0);
+    const behind = -offset.reduce((sum, v, i) => sum + v * frame.forward[i], 0);
+    return {
+      distance: Math.hypot(...offset),
+      angle: (Math.atan2(above, behind) * 180) / Math.PI,
+      behind,
+      clear: isClear(blocks, pose.position, center, CAMERA.sightMargin),
+    };
+  }
+
+  it.each([
+    {
+      view: "start",
+      ball: { pos: [0, 0, 1], up: "+y", forward: "+x" },
+      distance: 5,
+      angle: 76.9,
+    },
+    {
+      view: "inner corner",
+      ball: { pos: [4, 1, 1], up: "-x", forward: "+y" },
+      distance: 2.75,
+      angle: 85,
+    },
+    {
+      view: "overhang",
+      ball: { pos: [-1, 1, 1], up: "+x", forward: "+y" },
+      distance: 2.75,
+      angle: 85,
+    },
+  ] as const)(
+    "should keep the $view view approved in M4",
+    ({ ball, distance, angle }) => {
+      const view = distanceAndAngle(ball);
+
+      expect(view.clear).toBe(true);
+      expect(view.distance).toBeCloseTo(distance, 2);
+      expect(view.angle).toBeCloseTo(angle, 1);
+    },
+  );
+
+  it.each([
+    { tile: "first", ball: { pos: [2, 2, 3], up: "-y", forward: "+z" } },
+    { tile: "second", ball: { pos: [2, 2, 4], up: "-y", forward: "+z" } },
+  ] as const)(
+    "should lower the camera and keep it behind the ball in a corridor one tile high ($tile ceiling tile)",
+    ({ ball }) => {
+      const view = distanceAndAngle(ball);
+
+      expect(view.clear).toBe(true);
+      // Still the usual distance behind, looking along the corridor at a shallow angle.
+      expect(view.behind).toBeCloseTo(4);
+      expect(view.angle).toBeLessThan(10);
+    },
+  );
+});
+
 describe("damp", () => {
   it("should move part of the way to the target each frame", () => {
     const value = damp(0, 10, 5, 0.1);
@@ -219,5 +286,27 @@ describe("damp", () => {
       expect(value).toBeLessThanOrEqual(10);
       expect(value).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("followStep", () => {
+  it("should follow like damping when slower than the speed cap", () => {
+    const next = followStep([0, 0, 0], [10, 0, 0], 5, 100, 0.1);
+
+    expectNear(next, [damp(0, 10, 5, 0.1), 0, 0]);
+  });
+
+  it("should never move faster than the speed cap, still heading straight for the wanted place", () => {
+    // A damped step would cover most of the 50 units; the cap allows 20 per second.
+    const next = followStep([0, 0, 0], [30, 40, 0], 8, 20, 0.1);
+
+    expectNear(next, [1.2, 1.6, 0]);
+  });
+
+  it("should allow the speed cap on top of the ball's own speed", () => {
+    // The ball moves 30 tiles/s, so the camera may move 20 + 30 = 50 tiles/s.
+    const next = followStep([0, 0, 0], [300, 400, 0], 8, 20, 0.1, 30);
+
+    expectNear(next, [3, 4, 0]);
   });
 });

@@ -20,11 +20,31 @@ export function openTuningPanel(tuning: Tuning): () => void {
   turning.add(tuning, "turnDuration", 0.05, 1, 0.01).name("Duration (s)");
   turning.add(tuning, "turnSoftness", 0, 1, 0.05).name("Softness");
 
+  const jumping = gui.addFolder("Jumping");
+  jumping.add(tuning, "jumpDuration", 0.1, 1.5, 0.01).name("Duration (s)");
+  jumping.add(tuning, "jumpHeight", 0, 3, 0.05).name("Height (tiles)");
+  jumping
+    .add(tuning, "fallDuration", 0.2, 3, 0.05)
+    .name("Fall before restart (s)");
+  jumping
+    .add(tuning, "jumpComboWindow", 0, 0.3, 0.01)
+    .name("W + Space window (s)");
+  jumping
+    .add(tuning, "lateJumpMargin", 0, 0.3, 0.01)
+    .name("Late Space margin (s)");
+  jumping
+    .add(tuning, "runningJumpMin", 0.1, 1, 0.01)
+    .name("Running jump, shortest (s)");
+  jumping
+    .add(tuning, "runningJumpMax", 0.2, 2, 0.01)
+    .name("Running jump, longest (s)");
+
   const camera = gui.addFolder("Camera");
   camera.add(tuning, "cameraDistance", 0, 10, 0.1).name("Distance behind");
   camera.add(tuning, "cameraHeight", 0, 10, 0.1).name("Height above");
   camera.add(tuning, "cameraLookAhead", -2, 5, 0.1).name("Look ahead");
   camera.add(tuning, "cameraFollow", 1, 40, 0.5).name("Follow tightness");
+  camera.add(tuning, "cameraMaxSpeed", 1, 60, 0.5).name("Max speed (tiles/s)");
   camera.add(tuning, "sightMargin", 0, 0.5, 0.01).name("Sight margin");
 
   const looking = gui.addFolder("Looking (arrow keys)");

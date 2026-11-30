@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { Ball } from "@/game/core/step";
 import * as THREE from "three";
-import { frameAt, rollPath, rollRotation } from "@/game/render/motion";
+import {
+  frameAt,
+  jumpPath,
+  rollPath,
+  rollRotation,
+} from "@/game/render/motion";
 
 const RADIUS = 0.4;
 
 function expectNear(
   actual: { x: number; y: number; z: number },
-  expected: [number, number, number],
+  expected: readonly [number, number, number],
 ) {
   expect([actual.x, actual.y, actual.z].map((v) => +v.toFixed(6))).toEqual(
     expected.map((v) => +v.toFixed(6)),
@@ -103,5 +108,85 @@ describe("frameAt", () => {
 
     expectNear(halfway.up, [0, 1, 0]);
     expectNear(halfway.forward, [s, 0, -s]);
+  });
+});
+
+describe("jumpPath", () => {
+  const onFloor: Ball = { pos: [0, 0, 0], up: "+y", forward: "+x" };
+  const HEIGHT = 1;
+
+  it("should arc up and come down two tiles ahead when landing", () => {
+    const landed: Ball = { ...onFloor, pos: [2, 0, 0] };
+    const path = jumpPath(onFloor, landed, "land", RADIUS, HEIGHT);
+
+    expectNear(path.centerAt(0), [0, 0.9, 0]);
+    expectNear(path.centerAt(1), [2, 0.9, 0]);
+  });
+
+  it("should reach the jump height halfway", () => {
+    const landed: Ball = { ...onFloor, pos: [2, 0, 0] };
+    const path = jumpPath(onFloor, landed, "land", RADIUS, HEIGHT);
+
+    expectNear(path.centerAt(0.5), [1, 0.9 + HEIGHT, 0]);
+  });
+
+  it.each([
+    {
+      surface: "wall",
+      kind: "wall",
+      to: { pos: [1, 2, 0], up: "-x", forward: "+y" },
+      end: [0.1, 2, 0],
+    },
+    {
+      surface: "ceiling",
+      kind: "ceiling",
+      to: { pos: [1, 2, 0], up: "-y", forward: "+x" },
+      end: [1, 1.1, 0],
+    },
+  ] as const)(
+    "should end where the ball attaches to a $surface",
+    ({ kind, to, end }) => {
+      const path = jumpPath(onFloor, to, kind, RADIUS, HEIGHT);
+
+      expectNear(path.centerAt(0), [0, 0.9, 0]);
+      expectNear(path.centerAt(1), end);
+    },
+  );
+
+  it("should not rise into the ceiling it attaches to", () => {
+    const underCeiling: Ball = { pos: [1, 2, 0], up: "-y", forward: "+x" };
+    const path = jumpPath(onFloor, underCeiling, "ceiling", RADIUS, HEIGHT);
+
+    for (let t = 0; t <= 1; t += 0.05) {
+      expect(path.centerAt(t).y).toBeLessThanOrEqual(1.1 + 1e-9);
+    }
+  });
+
+  it("should keep falling below the start height when there is nothing to land on", () => {
+    // When falling, the ball has no new place, so `to` is where it started.
+    const path = jumpPath(onFloor, onFloor, "fall", RADIUS, HEIGHT);
+
+    // The same arc as a landing two tiles ahead...
+    expectNear(path.centerAt(0.5), [1, 0.9 + HEIGHT, 0]);
+    expectNear(path.centerAt(1), [2, 0.9, 0]);
+    // ...that carries on down and forward past where it would have landed.
+    const later = path.centerAt(1.5);
+    expect(later.y).toBeLessThan(0.9);
+    expect(later.x).toBeGreaterThan(2);
+  });
+
+  it("should start the arc where the ball is and end where the rules say", () => {
+    // A late jump: the ball is already 0.3 past the middle of the tile it jumps from.
+    const where = new THREE.Vector3(0.3, 0.9, 0);
+    const landed: Ball = { ...onFloor, pos: [2, 0, 0] };
+
+    const land = jumpPath(onFloor, landed, "land", RADIUS, HEIGHT, where);
+    expectNear(land.centerAt(0), [0.3, 0.9, 0]);
+    expectNear(land.centerAt(1), [2, 0.9, 0]);
+
+    // A fall still heads for two tiles ahead of the tile it jumps from.
+    const fall = jumpPath(onFloor, onFloor, "fall", RADIUS, HEIGHT, where);
+    expectNear(fall.centerAt(0), [0.3, 0.9, 0]);
+    expectNear(fall.centerAt(1), [2, 0.9, 0]);
   });
 });

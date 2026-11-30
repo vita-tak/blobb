@@ -13,14 +13,26 @@ export type GameState = {
   readonly blocks: BlockSet;
 };
 
-export type Command = "forward" | "turnLeft" | "turnRight" | "turnAround";
+export type Command =
+  | "forward"
+  | "turnLeft"
+  | "turnRight"
+  | "turnAround"
+  // A jump forward (the case table in docs/game-design.md) or a jump straight up.
+  | "jump"
+  | "jumpUp";
 
 /** Describes what a step did, so render and audio can show it without re-deriving the rules. */
 export type GameEvent =
-  { type: "roll"; kind: RollKind } | { type: "turn"; turn: TurnKind };
+  | { type: "roll"; kind: RollKind }
+  | { type: "turn"; turn: TurnKind }
+  | { type: "jump"; kind: JumpKind }
+  // Nothing to land on or attach to: the ball falls and the level restarts.
+  | { type: "fall" };
 
 export type RollKind = "flat" | "outerEdge" | "innerCorner";
 export type TurnKind = "left" | "right" | "around";
+export type JumpKind = "land" | "wall" | "ceiling" | "up";
 
 export type StepResult = {
   state: GameState;
@@ -38,7 +50,75 @@ export function step(state: GameState, command: Command): StepResult {
       return turn(state, cross(ball.forward, ball.up), "right");
     case "turnAround":
       return turn(state, opposite(ball.forward), "around");
+    case "jump":
+      return jump(state);
+    case "jumpUp":
+      return jumpUp(state);
   }
+}
+
+// The jump rules in docs/game-design.md. The arc reaches one tile up and lands two tiles
+// ahead; the first surface it reaches wins, so cells one tile ahead are checked before
+// cells two tiles ahead, and walls and ceilings before the landing.
+function jump(state: GameState): StepResult {
+  const { ball, blocks } = state;
+  // The cell `f` tiles forward and `h` tiles up from the ball's block.
+  const cell = (f: number, h: number) =>
+    moveTimes(moveTimes(ball.pos, ball.forward, f), ball.up, h);
+  const ontoWall = (pos: Vec3) =>
+    jumped(
+      state,
+      { pos, up: opposite(ball.forward), forward: ball.up },
+      "wall",
+    );
+  // Under a ceiling up is turned upside down, and forward keeps its direction in the world.
+  const ontoCeiling = (pos: Vec3) =>
+    jumped(state, { ...ball, pos, up: opposite(ball.up) }, "ceiling");
+
+  if (blocks.has(cell(1, 1))) {
+    // The second block from the floor, or else the lowest one. The ball can only reach the
+    // second block if the tile above it is free.
+    const reachesSecond = blocks.has(cell(1, 2)) && !blocks.has(cell(0, 2));
+    return ontoWall(reachesSecond ? cell(1, 2) : cell(1, 1));
+  }
+  if (blocks.has(cell(1, 2))) {
+    return ontoCeiling(cell(1, 2));
+  }
+  if (blocks.has(cell(2, 1))) {
+    return ontoWall(blocks.has(cell(2, 2)) ? cell(2, 2) : cell(2, 1));
+  }
+  if (blocks.has(cell(2, 2))) {
+    return ontoCeiling(cell(2, 2));
+  }
+  if (blocks.has(cell(2, 0))) {
+    return jumped(state, { ...ball, pos: cell(2, 0) }, "land");
+  }
+  return { state, events: [{ type: "fall" }] };
+}
+
+// Straight up: the ball attaches to a ceiling one tile up, the same reach as a jump forward,
+// or else lands on the same tile.
+function jumpUp(state: GameState): StepResult {
+  const { ball, blocks } = state;
+  const above = moveTimes(ball.pos, ball.up, 2);
+  if (blocks.has(above)) {
+    return jumped(
+      state,
+      { ...ball, pos: above, up: opposite(ball.up) },
+      "ceiling",
+    );
+  }
+  return jumped(state, ball, "up");
+}
+
+function jumped(state: GameState, ball: Ball, kind: JumpKind): StepResult {
+  return { state: { ...state, ball }, events: [{ type: "jump", kind }] };
+}
+
+function moveTimes(pos: Vec3, direction: Direction, count: number): Vec3 {
+  let result = pos;
+  for (let i = 0; i < count; i++) result = move(result, direction);
+  return result;
 }
 
 // Checked in this order, so a wall wins over the floor in front of it and a roll is never blocked.

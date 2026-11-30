@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createBlockSet } from "@/game/core/blocks";
 import type { Vec3 } from "@/game/core/direction";
-import type { Command } from "@/game/core/step";
+import type { Command, GameState } from "@/game/core/step";
 import { createControls } from "@/game/input/controls";
 import { createPlayer, type PlayerTuning } from "@/game/render/player";
 
@@ -12,6 +12,13 @@ const DEFAULTS: PlayerTuning = {
   holdTime: 0.15,
   turnDuration: 0.25,
   turnSoftness: 1,
+  jumpDuration: 0.5,
+  jumpHeight: 1,
+  fallDuration: 1,
+  jumpComboWindow: 0.1,
+  runningJumpMin: 0.3,
+  runningJumpMax: 0.8,
+  lateJumpMargin: 0.1,
 };
 const FRAME = 1 / 60;
 
@@ -30,10 +37,22 @@ function floor() {
 type KeyEvent = { at: number; press?: Command; release?: Command };
 
 /** Plays `seconds` of frames, pressing and releasing keys at the given times. */
-function play(tuning: PlayerTuning, keys: KeyEvent[], seconds: number) {
+function play(
+  tuning: PlayerTuning,
+  keys: KeyEvent[],
+  seconds: number,
+  start: GameState = floor(),
+) {
   const controls = createControls(tuning);
-  const player = createPlayer(floor(), controls, tuning, 0.4);
-  const samples: { time: number; speed: number; pos: Vec3 }[] = [];
+  const player = createPlayer(start, controls, tuning, 0.4);
+  const samples: {
+    time: number;
+    speed: number;
+    pos: Vec3;
+    height: number;
+    center: Vec3;
+    up: string;
+  }[] = [];
   const pending = [...keys];
 
   for (let frame = 1; frame * FRAME <= seconds; frame++) {
@@ -44,7 +63,14 @@ function play(tuning: PlayerTuning, keys: KeyEvent[], seconds: number) {
       if (key.release) controls.release(key.release);
     }
     player.update(FRAME, time);
-    samples.push({ time, speed: player.speed, pos: player.state.ball.pos });
+    samples.push({
+      time,
+      speed: player.speed,
+      pos: player.state.ball.pos,
+      height: player.view().center.y,
+      center: player.view().center.toArray(),
+      up: player.state.ball.up,
+    });
   }
   return { player, samples };
 }
@@ -143,5 +169,673 @@ describe("player", () => {
     run(0.1, 1.2);
     expect(player.state.ball.pos[0]).toBeGreaterThan(2);
     expect(controls.look().sideways).toBe(1);
+  });
+
+  describe("jumping", () => {
+    it("should jump without stopping when Space is pressed during a roll", () => {
+      const { player, samples } = play(
+        DEFAULTS,
+        [
+          { at: 0, press: "forward" },
+          { at: 0.8, press: "jump" },
+          { at: 0.85, release: "jump" },
+          { at: 0.9, release: "forward" },
+        ],
+        3,
+      );
+
+      const jumpFrame = samples.findIndex(
+        (s, i) => i > 0 && s.pos[0] - samples[i - 1].pos[0] === 2,
+      );
+      expect(jumpFrame).toBeGreaterThan(0);
+      // No standstill anywhere between the roll and the jump.
+      const beforeJump = samples.slice(1, jumpFrame + 1);
+      expect(Math.min(...beforeJump.map((s) => s.speed))).toBeGreaterThan(0);
+      // It landed two tiles beyond the tile it jumped from, and stayed there.
+      expect(player.state.ball.pos).toEqual(samples[jumpFrame].pos);
+    });
+
+    it("should move forward as fast in the air as on the ground", () => {
+      // At 3 tiles/s a fixed half-second jump would move at 4 tiles/s instead.
+      const slower = { ...DEFAULTS, topSpeed: 3 };
+      const { samples } = play(
+        slower,
+        [
+          { at: 0, press: "forward" },
+          { at: 0.9, press: "jump" },
+          { at: 0.95, release: "jump" },
+          { at: 1, release: "forward" },
+        ],
+        3,
+      );
+
+      const jumpFrame = samples.findIndex(
+        (s, i) => i > 0 && s.pos[0] - samples[i - 1].pos[0] === 2,
+      );
+      expect(samples[jumpFrame - 1].speed).toBeCloseTo(3);
+      expect(samples[jumpFrame].speed).toBeCloseTo(3);
+    });
+
+    it("should roll on without stopping after landing while W is held", () => {
+      const { samples } = play(
+        DEFAULTS,
+        [
+          { at: 0, press: "forward" },
+          { at: 0.8, press: "jump" },
+          { at: 0.85, release: "jump" },
+          { at: 2.5, release: "forward" },
+        ],
+        3,
+      );
+
+      // From the start of the roll until W is let go, the ball never stands still.
+      const whileHeld = samples.filter((s) => s.time > 0.05 && s.time < 2.4);
+      expect(Math.min(...whileHeld.map((s) => s.speed))).toBeGreaterThan(0);
+    });
+
+    it("should roll on after landing while W is held", () => {
+      const { samples } = play(
+        DEFAULTS,
+        [
+          { at: 0, press: "forward" },
+          { at: 0.3, press: "jump" },
+          { at: 0.35, release: "jump" },
+          { at: 2.5, release: "forward" },
+        ],
+        3.5,
+      );
+
+      const jumpFrame = samples.findIndex(
+        (s, i) => i > 0 && s.pos[0] - samples[i - 1].pos[0] === 2,
+      );
+      expect(jumpFrame).toBeGreaterThan(0);
+      expect(samples.at(-1)!.pos[0]).toBeGreaterThan(samples[jumpFrame].pos[0]);
+    });
+  });
+
+  describe("falling", () => {
+    // Three tiles in a row: roll one tile, then jump off the far end.
+    const shortRow: GameState = {
+      ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+        [2, 0, 0],
+      ]),
+    };
+    // A jump forward from standing still takes W and Space pressed together.
+    const rollThenJumpOff: KeyEvent[] = [
+      { at: 0, press: "forward" },
+      { at: 0.05, release: "forward" },
+      { at: 1, press: "forward" },
+      { at: 1.02, press: "jump" },
+      { at: 1.05, release: "forward" },
+      { at: 1.07, release: "jump" },
+    ];
+
+    it("should restart the level after the ball has fallen", () => {
+      const { player, samples } = play(DEFAULTS, rollThenJumpOff, 3, shortRow);
+
+      // Still where it jumped from while it falls...
+      const falling = samples.find((s) => s.time > 1.5);
+      expect(falling?.pos).toEqual([1, 0, 0]);
+      // ...then back at the start once the fall is over.
+      expect(player.state.ball).toEqual(shortRow.ball);
+    });
+
+    it("should ignore moves pressed during a fall", () => {
+      const { player } = play(
+        DEFAULTS,
+        [
+          ...rollThenJumpOff,
+          { at: 1.4, press: "turnRight" },
+          { at: 1.45, release: "turnRight" },
+          { at: 1.6, press: "jump" },
+          { at: 1.65, release: "jump" },
+        ],
+        3.5,
+        shortRow,
+      );
+
+      // At the start, facing the way it started, and not moving.
+      expect(player.state.ball).toEqual(shortRow.ball);
+      expect(player.speed).toBe(0);
+    });
+
+    it("should not count a W held through the restart until it is pressed again", () => {
+      const { player, samples } = play(
+        DEFAULTS,
+        [
+          ...rollThenJumpOff,
+          // Pressed during the fall and held through the restart (about 2 s).
+          { at: 1.5, press: "forward" },
+          { at: 3, release: "forward" },
+          { at: 3.2, press: "forward" },
+          { at: 3.25, release: "forward" },
+        ],
+        4.5,
+        shortRow,
+      );
+
+      const heldThroughRestart = samples.filter(
+        (s) => s.time > 2.2 && s.time < 3.2,
+      );
+      expect(heldThroughRestart.every((s) => s.pos[0] === 0)).toBe(true);
+      // Pressed again: it rolls.
+      expect(player.state.ball.pos).toEqual([1, 0, 0]);
+    });
+  });
+});
+
+describe("player jumping straight up or forward", () => {
+  const rose = (samples: { height: number }[]) =>
+    Math.max(...samples.map((s) => s.height)) > 0.9 + 0.5;
+
+  it("should jump straight up and land on the same tile when Space is pressed standing still", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "jump" },
+        { at: 0.05, release: "jump" },
+      ],
+      1.5,
+    );
+
+    expect(rose(samples)).toBe(true);
+    expect(player.state.ball).toEqual(floor().ball);
+  });
+
+  it("should start rolling at once when W is pressed, without waiting for Space", () => {
+    const { samples } = play(DEFAULTS, [{ at: 0, press: "forward" }], 0.1);
+
+    // Moving from the very first frame.
+    expect(samples[0].speed).toBeGreaterThan(0);
+  });
+
+  it("should jump forward from the start tile when W and then Space come within the window", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, press: "jump" },
+        { at: 0.08, release: "forward" },
+        { at: 0.1, release: "jump" },
+      ],
+      1.5,
+    );
+
+    // Two tiles ahead of the start, without rolling a tile first.
+    expect(player.state.ball.pos).toEqual([2, 0, 0]);
+    expect(samples.some((s) => s.pos[0] === 3)).toBe(false);
+  });
+
+  it("should jump forward from the start tile when Space and then W come within the window", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "jump" },
+        { at: 0.05, press: "forward" },
+        { at: 0.08, release: "jump" },
+        { at: 0.1, release: "forward" },
+      ],
+      1.5,
+    );
+
+    expect(player.state.ball.pos).toEqual([2, 0, 0]);
+    expect(samples.some((s) => s.pos[0] === 3)).toBe(false);
+  });
+
+  it("should attach to a ceiling straight above when Space is pressed standing still", () => {
+    const underCeiling: GameState = {
+      ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+        [0, 2, 0],
+      ]),
+    };
+
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "jump" },
+        { at: 0.05, release: "jump" },
+      ],
+      1.5,
+      underCeiling,
+    );
+
+    expect(player.state.ball).toEqual({
+      pos: [0, 2, 0],
+      up: "-y",
+      forward: "+x",
+    });
+  });
+
+  it("should roll first and then jump forward from the next tile when Space comes after the window", () => {
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: 0.3, press: "jump" },
+        { at: 0.35, release: "jump" },
+      ],
+      2,
+    );
+
+    // One tile rolled, then two jumped.
+    expect(player.state.ball.pos).toEqual([3, 0, 0]);
+  });
+
+  it("should jump straight up after a turn when W is up as the jump starts", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "turnRight" },
+        { at: 0.05, release: "turnRight" },
+        { at: 0.1, press: "jump" },
+        { at: 0.15, release: "jump" },
+      ],
+      1.5,
+    );
+
+    expect(rose(samples)).toBe(true);
+    expect(player.state.ball).toEqual({
+      pos: [0, 0, 0],
+      up: "+y",
+      forward: "+z",
+    });
+  });
+
+  it("should decide a jump queued in the air when the ball lands", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "jump" },
+        { at: 0.05, release: "jump" },
+        { at: 0.3, press: "jump" },
+        { at: 0.35, release: "jump" },
+      ],
+      2,
+    );
+
+    // Two jumps straight up: still on the start tile, having risen twice.
+    expect(player.state.ball).toEqual(floor().ball);
+    const risesAfterLanding = samples.filter(
+      (s) => s.time > 0.55 && s.height > 1.4,
+    );
+    expect(risesAfterLanding.length).toBeGreaterThan(0);
+  });
+
+  it("should jump straight up after a restart even with W held through it", () => {
+    const shortRow: GameState = {
+      ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+      ]),
+    };
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        // W and Space together: jump forward off the end.
+        { at: 0, press: "forward" },
+        { at: 0.02, press: "jump" },
+        { at: 0.07, release: "jump" },
+        // W stays down through the restart (about 1 s after the jump).
+        { at: 1.5, press: "jump" },
+        { at: 1.55, release: "jump" },
+      ],
+      2.5,
+      shortRow,
+    );
+
+    expect(player.state.ball).toEqual(shortRow.ball);
+    expect(samples.some((s) => s.time > 1.5 && s.height > 1.4)).toBe(true);
+  });
+
+  describe("Space and then W: the jump stays queued", () => {
+    it("should keep a jump pressed during a roll, go forward and roll on while W is held", () => {
+      const { player, samples } = play(
+        DEFAULTS,
+        [
+          { at: 0, press: "forward" },
+          { at: 0.05, release: "forward" },
+          { at: 0.3, press: "jump" },
+          { at: 0.35, release: "jump" },
+          { at: 0.4, press: "forward" },
+          { at: 2.5, release: "forward" },
+        ],
+        3.5,
+      );
+
+      // Rolled to tile 1, jumped forward to tile 3, then rolled on.
+      expect(samples.some((s) => s.pos[0] === 3)).toBe(true);
+      expect(samples.some((s) => s.pos[0] === 2)).toBe(false);
+      expect(player.state.ball.pos[0]).toBeGreaterThan(3);
+    });
+
+    it("should keep a jump pressed during a turn and go forward when W is down as it starts", () => {
+      const { player, samples } = play(
+        DEFAULTS,
+        [
+          { at: 0, press: "turnRight" },
+          { at: 0.05, release: "turnRight" },
+          { at: 0.1, press: "jump" },
+          { at: 0.15, release: "jump" },
+          { at: 0.2, press: "forward" },
+          { at: 2, release: "forward" },
+        ],
+        3,
+      );
+
+      // Jumped forward to z = 2, then rolled on.
+      expect(samples.some((s) => s.pos[2] === 2)).toBe(true);
+      expect(samples.some((s) => s.pos[2] === 1)).toBe(false);
+      expect(player.state.ball.pos[2]).toBeGreaterThan(2);
+    });
+
+    it("should keep a jump pressed in the air and go forward when W is down as it starts", () => {
+      const { player, samples } = play(
+        DEFAULTS,
+        [
+          { at: 0, press: "jump" },
+          { at: 0.05, release: "jump" },
+          { at: 0.3, press: "jump" },
+          { at: 0.35, release: "jump" },
+          { at: 0.4, press: "forward" },
+          { at: 2.5, release: "forward" },
+        ],
+        3.5,
+      );
+
+      // Straight up, then forward to x = 2 on landing, then rolled on.
+      expect(samples.some((s) => s.pos[0] === 2)).toBe(true);
+      expect(samples.some((s) => s.pos[0] === 1)).toBe(false);
+      expect(player.state.ball.pos[0]).toBeGreaterThan(2);
+    });
+  });
+});
+
+describe("player: a late Space during a roll", () => {
+  // When the ball, rolling with W held, passes the middle of tile `x` (along +x).
+  function timePassing(x: number, tuning = DEFAULTS) {
+    const { samples } = play(tuning, [{ at: 0, press: "forward" }], 3);
+    return samples.find((s) => s.pos[0] === x + 1)!.time;
+  }
+  const neverBack = (samples: { center: Vec3 }[]) =>
+    samples.every(
+      (s, i) => i === 0 || s.center[0] >= samples[i - 1].center[0] - 1e-9,
+    );
+
+  it("should count a late Space from the tile just passed, without moving the ball back", () => {
+    const passed = timePassing(2);
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.05, press: "jump" },
+        { at: passed + 0.1, release: "jump" },
+        { at: passed + 0.15, release: "forward" },
+      ],
+      3,
+    );
+
+    expect(player.state.ball.pos).toEqual([4, 0, 0]);
+    expect(neverBack(samples)).toBe(true);
+  });
+
+  it("should jump from the next tile when Space comes after the margin", () => {
+    // At 3 tiles/s, 0.13 s after the middle the ball is only 0.39 of a tile on, so only the
+    // time margin (0.1 s) decides.
+    const slower = { ...DEFAULTS, topSpeed: 3 };
+    const passed = timePassing(2, slower);
+    const { player } = play(
+      slower,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.13, press: "jump" },
+        { at: passed + 0.18, release: "jump" },
+        { at: passed + 0.2, release: "forward" },
+      ],
+      3,
+    );
+
+    expect(player.state.ball.pos).toEqual([5, 0, 0]);
+  });
+
+  it("should never count a late Space from more than half a tile back", () => {
+    // At 7 tiles/s the press is handled 5 frames (0.083 s) after the middle: still within the
+    // time margin, but 0.58 of a tile on, so only the half-tile limit decides.
+    const fast = { ...DEFAULTS, topSpeed: 7, acceleration: 500, braking: 500 };
+    const passed = timePassing(2, fast);
+    const { player } = play(
+      fast,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.075, press: "jump" },
+        { at: passed + 0.1, release: "jump" },
+        { at: passed + 0.11, release: "forward" },
+      ],
+      2,
+    );
+
+    expect(player.state.ball.pos).toEqual([5, 0, 0]);
+  });
+
+  it("should never move the ball back on a late Space, even at the highest top speed", () => {
+    const fastest = {
+      ...DEFAULTS,
+      topSpeed: 30,
+      acceleration: 500,
+      braking: 500,
+    };
+    const passed = timePassing(2, fastest);
+    // 0.05 s at 30 tiles/s is 1.5 tiles: the ball is already past the next middle.
+    const { player, samples } = play(
+      fastest,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.05, press: "jump" },
+        { at: passed + 0.07, release: "jump" },
+        { at: passed + 0.09, release: "forward" },
+      ],
+      2,
+    );
+
+    expect(player.state.ball.pos[0]).toBeGreaterThanOrEqual(5);
+    expect(neverBack(samples)).toBe(true);
+  });
+});
+
+describe("player: no stop before a jump", () => {
+  it("should keep its speed after a short W press and Space", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        // After the W + Space window: a jump from the next tile, at the speed it has.
+        { at: 0.2, press: "jump" },
+        { at: 0.25, release: "jump" },
+      ],
+      2,
+    );
+
+    const jumpFrame = samples.findIndex(
+      (s, i) => i > 0 && s.pos[0] - samples[i - 1].pos[0] === 2,
+    );
+    const fromPress = samples.filter((s, i) => s.time >= 0.2 && i < jumpFrame);
+    // Never slower than the frame before, all the way to the jump.
+    expect(
+      fromPress.every((s, i) => i === 0 || s.speed >= fromPress[i - 1].speed),
+    ).toBe(true);
+    expect(player.state.ball.pos).toEqual([3, 0, 0]);
+  });
+
+  it("should start a W and Space jump from where the ball is, without moving it back", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, press: "jump" },
+        { at: 0.08, release: "forward" },
+        { at: 0.1, release: "jump" },
+      ],
+      1.5,
+    );
+
+    expect(player.state.ball.pos).toEqual([2, 0, 0]);
+    expect(
+      samples.every(
+        (s, i) => i === 0 || s.center[0] >= samples[i - 1].center[0] - 1e-9,
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("player: a Space while rolling towards an edge", () => {
+  // Tiles x = 0 to 3, a gap at x = 4 and a tile at x = 5 to land on.
+  const gapRow: GameState = {
+    ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+    blocks: createBlockSet([
+      [0, 0, 0],
+      [1, 0, 0],
+      [2, 0, 0],
+      [3, 0, 0],
+      [5, 0, 0],
+    ]),
+  };
+  // When the ball, rolling with W held, passes the middle of the last tile before the edge.
+  const passedLast = () => {
+    const { samples } = play(
+      DEFAULTS,
+      [{ at: 0, press: "forward" }],
+      3,
+      gapRow,
+    );
+    // The roll over the edge starts there: the ball stays on tile 3, but its up turns to +x.
+    return samples.find((s) => s.up === "+x")!.time;
+  };
+
+  it("should jump from the last tile before an edge until the ball has started over it", () => {
+    const passed = passedLast();
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        // After the 0.1 s margin, before the edge (0.125 s at 4 tiles/s).
+        { at: passed + 0.11, press: "jump" },
+        { at: passed + 0.12, release: "jump" },
+        { at: passed + 0.13, release: "forward" },
+      ],
+      3,
+      gapRow,
+    );
+
+    // Over the gap and onto the tile beyond it.
+    expect(player.state.ball).toEqual({
+      pos: [5, 0, 0],
+      up: "+y",
+      forward: "+x",
+    });
+  });
+
+  it("should jump from the side once the ball is rolling over the edge", () => {
+    const passed = passedLast();
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.2, press: "jump" },
+        { at: passed + 0.22, release: "jump" },
+        { at: passed + 0.23, release: "forward" },
+      ],
+      2.5,
+      gapRow,
+    );
+
+    // It jumps "forward" down the side of tile 3, which the rules say is a fall.
+    const falling = samples.find((s) => s.time > passed + 0.6);
+    expect(falling?.pos).toEqual([3, 0, 0]);
+    expect(samples.at(-1)?.pos).toEqual([0, 0, 0]);
+  });
+});
+
+describe("player: a late Space at an inner corner", () => {
+  // Tiles x = 0 to 4, with a wall standing on x = 4 that is `height` blocks high.
+  const wallRow = (height: number): GameState => ({
+    ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+    blocks: createBlockSet([
+      [0, 0, 0],
+      [1, 0, 0],
+      [2, 0, 0],
+      [3, 0, 0],
+      [4, 0, 0],
+      ...Array.from({ length: height }, (_, i): Vec3 => [4, i + 1, 0]),
+    ]),
+  });
+  // When the ball, rolling with W held, passes the middle of tile 3 and heads into the corner.
+  const passedTile3 = (tuning: PlayerTuning, start: GameState) => {
+    const { samples } = play(tuning, [{ at: 0, press: "forward" }], 3, start);
+    return samples.find((s) => s.up === "-x")!.time;
+  };
+
+  it("should count a late Space at a two block wall from the tile in front of it for the whole margin, carrying the ball on up to the second block", () => {
+    const start = wallRow(2);
+    const passed = passedTile3(DEFAULTS, start);
+    // 0.08 s after the middle, at 4 tiles/s the ball is already climbing the wall.
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.08, press: "jump" },
+        { at: passed + 0.09, release: "jump" },
+        { at: passed + 0.1, release: "forward" },
+      ],
+      2.5,
+      start,
+    );
+
+    expect(player.state.ball).toEqual({
+      pos: [4, 2, 0],
+      up: "-x",
+      forward: "+y",
+    });
+    // Never back and never down: x and then y only ever grow.
+    const climb = samples.filter((s) => s.time >= passed);
+    expect(
+      climb.every(
+        (s, i) =>
+          i === 0 ||
+          (s.center[0] >= climb[i - 1].center[0] - 1e-9 &&
+            s.center[1] >= climb[i - 1].center[1] - 1e-9),
+      ),
+    ).toBe(true);
+  });
+
+  it("should end the late margin at a one block wall when the ball touches it", () => {
+    const slow = { ...DEFAULTS, topSpeed: 2 };
+    const start = wallRow(1);
+    const passed = passedTile3(slow, start);
+    const pressAt = (late: number): KeyEvent[] => [
+      { at: 0, press: "forward" },
+      { at: passed + late, press: "jump" },
+      { at: passed + late + 0.01, release: "jump" },
+      { at: passed + late + 0.02, release: "forward" },
+    ];
+
+    // Before the wall: from tile 3 (case 7), so the ball stays on the wall.
+    const before = play(slow, pressAt(0.02), 3.5, start);
+    expect(before.player.state.ball).toEqual({
+      pos: [4, 1, 0],
+      up: "-x",
+      forward: "+y",
+    });
+
+    // After touching it: from the wall tile, with nothing two tiles up, so a fall.
+    const after = play(slow, pressAt(0.08), 3.5, start);
+    expect(after.player.state.ball).toEqual(start.ball);
   });
 });

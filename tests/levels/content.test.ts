@@ -53,5 +53,29 @@ describe("content", () => {
       expect(kinds).toEqual(["flat", "flat", "flat", "innerCorner"]);
       expect(state.ball).toEqual({ pos: [4, 1, 1], up: "-x", forward: "+y" });
     });
+
+    it("should let the ball jump over the gap and then fall off the far end", () => {
+      const file = "twilight/levels/test.json";
+      let state = createGameState(parseLevel(readJson(file), file));
+      const events: string[] = [];
+      for (const command of [
+        "turnRight",
+        "forward",
+        "jump",
+        "forward",
+        "jump",
+      ] as const) {
+        const result = step(state, command);
+        state = result.state;
+        events.push(
+          ...result.events.map((e) =>
+            e.type === "turn" ? e.turn : "kind" in e ? e.kind : e.type,
+          ),
+        );
+      }
+
+      expect(events).toEqual(["right", "flat", "land", "flat", "fall"]);
+      expect(state.ball.pos).toEqual([0, 0, 5]);
+    });
   });
 });

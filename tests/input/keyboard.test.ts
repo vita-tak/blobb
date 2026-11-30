@@ -21,11 +21,12 @@ describe("commandFor", () => {
     ["KeyA", "turnLeft"],
     ["KeyS", "turnAround"],
     ["KeyD", "turnRight"],
+    ["Space", "jump"],
   ])("should map %s to %s", (code, command) => {
     expect(commandFor(key(code))).toBe(command);
   });
 
-  it.each(["KeyQ", "Space", "ArrowUp", "Escape"])(
+  it.each(["KeyQ", "KeyE", "ArrowUp", "Escape"])(
     "should ignore other keys (%s)",
     (code) => {
       expect(commandFor(key(code))).toBeUndefined();
@@ -143,5 +144,19 @@ describe("listenToKeyboard", () => {
     target.dispatchEvent(arrow);
 
     expect(arrow.defaultPrevented).toBe(true);
+  });
+
+  it("should stop Space from scrolling the page", () => {
+    const target = new EventTarget();
+    const { handlers } = record();
+    listenToKeyboard(target, handlers);
+
+    const space = Object.assign(
+      new Event("keydown", { cancelable: true }),
+      key("Space"),
+    );
+    target.dispatchEvent(space);
+
+    expect(space.defaultPrevented).toBe(true);
   });
 });

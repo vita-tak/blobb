@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { vectorOf } from "@/game/core/direction";
-import type { Ball, RollKind } from "@/game/core/step";
+import type { Ball, JumpKind, RollKind } from "@/game/core/step";
 import { ballCenter } from "./placement";
 
 export type RollPath = {
@@ -84,4 +84,54 @@ function frameRotation(ball: Ball): THREE.Quaternion {
   return new THREE.Quaternion().setFromRotationMatrix(
     new THREE.Matrix4().makeBasis(forward, up, side),
   );
+}
+
+/** How the ball's centre moves through a jump; `progress` runs from 0 to 1. */
+export type JumpPath = { centerAt(progress: number): THREE.Vector3 };
+
+export function jumpPath(
+  from: Ball,
+  to: Ball,
+  kind: JumpKind | "fall",
+  radius: number,
+  height: number,
+  // Where the ball is when the jump starts, if not in the middle of the tile it jumps from:
+  // a jump pressed just after the ball passed that middle starts from where it has got to.
+  startAt?: THREE.Vector3,
+): JumpPath {
+  const tileCenter = new THREE.Vector3(...ballCenter(from, radius));
+  const start = startAt?.clone() ?? tileCenter;
+  const up = new THREE.Vector3(...vectorOf(from.up));
+  const forward = new THREE.Vector3(...vectorOf(from.forward));
+  // A fall follows the arc towards where it would have landed, two tiles ahead of the tile
+  // it jumps from, and the same parabola then carries on down past it.
+  const end =
+    kind === "fall"
+      ? tileCenter.clone().addScaledVector(forward, 2)
+      : new THREE.Vector3(...ballCenter(to, radius));
+
+  if (kind === "wall" || kind === "ceiling") {
+    // Rises first and then swings in towards the surface, never higher than where it
+    // attaches, so it cannot pass through a ceiling. The control point is straight above
+    // the start, at the end's height.
+    const rise = end.clone().sub(start).dot(up);
+    const control = start.clone().addScaledVector(up, rise);
+    return {
+      centerAt: (t) =>
+        start
+          .clone()
+          .multiplyScalar((1 - t) ** 2)
+          .addScaledVector(control, 2 * (1 - t) * t)
+          .addScaledVector(end, t ** 2),
+    };
+  }
+
+  // A parabola that is `height` above the straight line halfway.
+  return {
+    centerAt: (t) =>
+      start
+        .clone()
+        .lerp(end, t)
+        .addScaledVector(up, 4 * height * t * (1 - t)),
+  };
 }

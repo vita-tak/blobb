@@ -1,7 +1,13 @@
 import * as THREE from "three";
 import type { BlockSet } from "@/game/core/blocks";
 import type { Vec3 } from "@/game/core/direction";
-import { clearCameraPose, damp, followFactor, type Look } from "./placement";
+import {
+  clearCameraPose,
+  damp,
+  followFactor,
+  followStep,
+  type Look,
+} from "./placement";
 import { createPlaceholders } from "./placeholders";
 import type { View } from "./player";
 import type { Tuning } from "./tuning";
@@ -55,6 +61,7 @@ export function createRenderer(
   const desiredRotation = new THREE.Quaternion();
   const lookAt = new THREE.Matrix4();
   let lastTime: number | undefined;
+  const lastCenter = new THREE.Vector3();
   // The look glides towards where the arrow keys point.
   const look: Look = { sideways: 0, vertical: 0 };
 
@@ -85,23 +92,40 @@ export function createRenderer(
     const center = toVec3(frame.center);
     // Lifted over the ball, or moved closer, whenever a block would hide it.
     const pose = clearCameraPose(ballFrame, center, tuning, look, frame.blocks);
-    desiredPosition.set(...pose.position);
+    // While the ball falls the camera stays where it is and watches it go.
+    desiredPosition.copy(
+      frame.falling ? camera.position : new THREE.Vector3(...pose.position),
+    );
     desiredRotation.setFromRotationMatrix(
       lookAt.lookAt(
         desiredPosition,
-        new THREE.Vector3(...pose.target),
+        frame.falling ? frame.center : new THREE.Vector3(...pose.target),
         new THREE.Vector3(...pose.up),
       ),
     );
-    if (lastTime === undefined) {
+    // On a restart the camera jumps straight to the start view, so the restart is quick and clear.
+    if (lastTime === undefined || frame.restarted) {
       camera.position.copy(desiredPosition);
       camera.quaternion.copy(desiredRotation);
     } else {
-      const share = followFactor(tuning.cameraFollow, dt);
-      camera.position.lerp(desiredPosition, share);
-      camera.quaternion.slerp(desiredRotation, share);
+      camera.position.set(
+        ...followStep(
+          toVec3(camera.position),
+          toVec3(desiredPosition),
+          tuning.cameraFollow,
+          tuning.cameraMaxSpeed,
+          dt,
+          // How fast the ball itself moves, so the speed cap never leaves it behind.
+          dt > 0 ? frame.center.distanceTo(lastCenter) / dt : 0,
+        ),
+      );
+      camera.quaternion.slerp(
+        desiredRotation,
+        followFactor(tuning.cameraFollow, dt),
+      );
     }
     lastTime = time;
+    lastCenter.copy(frame.center);
 
     renderer.render(scene, camera);
   });

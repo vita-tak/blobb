@@ -10,14 +10,27 @@ export type Controls = {
   next(time: number): Command | undefined;
   /** Whether a rolling ball should carry on into the next tile instead of braking. */
   continuesForward(time: number): boolean;
+  /** Whether W is down right now, however briefly. It decides which way a jump goes. */
+  isForwardDown(): boolean;
   /** Called when the ball rolls on into the next tile: a queued W is used up, a queued turn waits. */
   takeQueuedForward(): void;
+  /** Uses up a queued jump, if there is one, and says whether there was. */
+  takeQueuedJump(): boolean;
+  hasQueuedJump(): boolean;
+  /** Whether W has been down for at least the hold time, so it counts as held. */
+  isForwardHeld(time: number): boolean;
   pressLook(key: LookKey): void;
   releaseLook(key: LookKey): void;
   /** Where the held arrows point, each from -1 to 1. Positive is left and up. */
   look(): { sideways: number; vertical: number };
   /** Called when the ball starts rolling: the view glides back until an arrow is pressed again. */
   stopLooking(): void;
+  /**
+   * Called when the level restarts, so nothing pressed before or during a fall carries over.
+   * A W held through the restart only counts once it is released and pressed again, since
+   * the browser's repeated presses are ignored.
+   */
+  reset(): void;
 };
 
 /**
@@ -40,8 +53,11 @@ export function createControls(tuning: { holdTime: number }): Controls {
 
   return {
     press(command, time) {
-      queued = command;
       if (command === "forward") forwardDownSince = time;
+      // The latest press wins, except that W never replaces a queued jump: W then only
+      // decides that the jump goes forward.
+      if (command === "forward" && queued === "jump") return;
+      queued = command;
     },
     release(command) {
       if (command === "forward") forwardDownSince = undefined;
@@ -59,8 +75,20 @@ export function createControls(tuning: { holdTime: number }): Controls {
       if (queued) return queued === "forward";
       return isForwardHeld(time);
     },
+    isForwardDown() {
+      return forwardDownSince !== undefined;
+    },
     takeQueuedForward() {
       if (queued === "forward") queued = undefined;
+    },
+    hasQueuedJump() {
+      return queued === "jump";
+    },
+    isForwardHeld,
+    takeQueuedJump() {
+      if (queued !== "jump") return false;
+      queued = undefined;
+      return true;
     },
     pressLook(key) {
       lookKeys.add(key);
@@ -69,6 +97,11 @@ export function createControls(tuning: { holdTime: number }): Controls {
       lookKeys.delete(key);
     },
     stopLooking() {
+      lookKeys.clear();
+    },
+    reset() {
+      queued = undefined;
+      forwardDownSince = undefined;
       lookKeys.clear();
     },
     look() {

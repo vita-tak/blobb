@@ -12,6 +12,7 @@ const COMMANDS: Partial<Record<string, Command>> = {
   KeyA: "turnLeft",
   KeyS: "turnAround",
   KeyD: "turnRight",
+  Space: "jump",
 };
 
 const LOOK_KEYS: Partial<Record<string, LookKey>> = {
@@ -66,6 +67,8 @@ export function listenToKeyboard(
       if (!keyEvent.repeat) handlers.pressLook(lookKey);
       return;
     }
+    // Space would otherwise scroll the page.
+    if (keyEvent.code === "Space") event.preventDefault();
     const command = commandFor(keyEvent);
     if (command) handlers.press(command);
   };
