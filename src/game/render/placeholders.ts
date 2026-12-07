@@ -4,11 +4,22 @@ import * as THREE from "three";
 // themes (M9) and balls (M10).
 
 export const BALL_RADIUS = 0.4;
+/** How far a key's centre floats out from the face it sits on. */
+export const KEY_HOVER = 0.3;
+
+/** The exit, built lying on its face with the face's outward direction as local +y. */
+export type ExitPlaceholder = {
+  object: THREE.Object3D;
+  setOpen(open: boolean): void;
+};
 
 export type Placeholders = {
   background: THREE.Color;
   createBlock(): THREE.Object3D;
   createBall(): THREE.Object3D;
+  /** A key centred on its face, floating out along local +y. `spin` turns it about that axis. */
+  createKey(): { object: THREE.Object3D; spin(angle: number): void };
+  createExit(): ExitPlaceholder;
   dispose(): void;
 };
 
@@ -21,6 +32,31 @@ export function createPlaceholders(): Placeholders {
   // Dark edges show where one tile ends and the next begins.
   const edgeGeometry = new THREE.EdgesGeometry(blockGeometry);
   const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x2a2540 });
+
+  const keyGeometry = new THREE.OctahedronGeometry(0.16);
+  // Stretched along the face's outward axis, so it reads as a gem standing on the face.
+  keyGeometry.scale(0.8, 1.3, 0.8);
+  const keyMaterial = new THREE.MeshStandardMaterial({
+    color: 0xffc94a,
+    emissive: 0x6b4a00,
+    metalness: 0.6,
+    roughness: 0.3,
+  });
+
+  // A torus lies in its own XY plane, so it is turned to lie flat in XZ, around local +y.
+  const exitGeometry = new THREE.TorusGeometry(0.34, 0.05, 12, 48);
+  exitGeometry.rotateX(Math.PI / 2);
+  // Closed and open must be told apart at a glance: matte grey versus glowing turquoise.
+  const closedExitMaterial = new THREE.MeshStandardMaterial({
+    color: 0x55536a,
+    roughness: 0.9,
+  });
+  const openExitMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3ff2e0,
+    emissive: 0x1fc8b8,
+    emissiveIntensity: 1.2,
+    roughness: 0.4,
+  });
 
   const ballGeometry = createBeachBallGeometry();
   const ballMaterial = new THREE.MeshStandardMaterial({
@@ -41,12 +77,37 @@ export function createPlaceholders(): Placeholders {
     createBall() {
       return new THREE.Mesh(ballGeometry, ballMaterial);
     },
+    createKey() {
+      const object = new THREE.Group();
+      const gem = new THREE.Mesh(keyGeometry, keyMaterial);
+      gem.position.y = KEY_HOVER;
+      object.add(gem);
+      return { object, spin: (angle) => gem.rotation.set(0, angle, 0) };
+    },
+    createExit() {
+      const ring = new THREE.Mesh(exitGeometry, closedExitMaterial);
+      // Just off the face, so the ring does not flicker against it.
+      ring.position.y = 0.06;
+      const object = new THREE.Group();
+      object.add(ring);
+      return {
+        object,
+        setOpen(open) {
+          ring.material = open ? openExitMaterial : closedExitMaterial;
+        },
+      };
+    },
     dispose() {
       for (const resource of [
         blockGeometry,
         blockMaterial,
         edgeGeometry,
         edgeMaterial,
+        keyGeometry,
+        keyMaterial,
+        exitGeometry,
+        closedExitMaterial,
+        openExitMaterial,
         ballGeometry,
         ballMaterial,
       ]) {

@@ -6,6 +6,7 @@ const validLevel = {
   version: 1,
   blocks: [{ pos: [0, 0, 0] }, { pos: [1, 0, 0] }],
   start: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+  exit: { pos: [1, 0, 0], face: "+y" },
 };
 
 describe("parseLevel", () => {
@@ -15,6 +16,35 @@ describe("parseLevel", () => {
     expect(state.ball).toEqual({ pos: [0, 0, 0], up: "+y", forward: "+x" });
     expect(state.blocks.has([1, 0, 0])).toBe(true);
     expect(state.blocks.has([2, 0, 0])).toBe(false);
+  });
+
+  it("should put the exit into the game state", () => {
+    const state = createGameState(parseLevel(validLevel, "small.json"));
+
+    expect(state.exit).toEqual({ pos: [1, 0, 0], face: "+y" });
+  });
+
+  it("should put the keys into the game state, in the order they are listed", () => {
+    const level = {
+      ...validLevel,
+      items: [
+        { type: "key", pos: [1, 0, 0], face: "+x" },
+        { type: "key", pos: [0, 0, 0], face: "-z" },
+      ],
+    };
+
+    const state = createGameState(parseLevel(level, "small.json"));
+
+    expect(state.keysLeft).toEqual([
+      { pos: [1, 0, 0], face: "+x" },
+      { pos: [0, 0, 0], face: "-z" },
+    ]);
+  });
+
+  it("should give a level without items no keys", () => {
+    const state = createGameState(parseLevel(validLevel, "small.json"));
+
+    expect(state.keysLeft).toEqual([]);
   });
 
   describe("error message", () => {
@@ -52,10 +82,10 @@ describe("parseLevel", () => {
     });
 
     it("should reject a level with an unknown field", () => {
-      const level = { ...validLevel, items: [] };
+      const level = { ...validLevel, spikes: [] };
 
       expect(() => parseLevel(level, "small.json")).toThrow(
-        /^- Unrecognized key: "items"$/m,
+        /^- Unrecognized key: "spikes"$/m,
       );
     });
 
@@ -75,6 +105,17 @@ describe("parseLevel", () => {
       );
     });
 
+    it("should reject an item type that does not exist", () => {
+      const level = {
+        ...validLevel,
+        items: [{ type: "coin", pos: [1, 0, 0], face: "+x" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[0\]\.type: Invalid input: expected "key"$/m,
+      );
+    });
+
     it("should reject an unknown direction", () => {
       const level = { ...validLevel, start: { ...validLevel.start, up: "up" } };
 
@@ -85,6 +126,99 @@ describe("parseLevel", () => {
   });
 
   describe("rules beyond the shape", () => {
+    it("should reject a level without an exit", () => {
+      const level = { ...validLevel, exit: undefined };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- exit: Invalid input: expected object, received undefined$/m,
+      );
+    });
+
+    it("should reject an exit on a block that does not exist", () => {
+      const level = { ...validLevel, exit: { pos: [5, 0, 0], face: "+y" } };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- exit\.pos: no block at \[5, 0, 0\]$/m,
+      );
+    });
+
+    it("should reject an exit on the start face", () => {
+      const level = { ...validLevel, exit: { pos: [0, 0, 0], face: "+y" } };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- exit: must not be on the start face$/m,
+      );
+    });
+
+    it("should reject a key on a block that does not exist", () => {
+      const level = {
+        ...validLevel,
+        items: [{ type: "key", pos: [5, 0, 0], face: "+y" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[0\]\.pos: no block at \[5, 0, 0\]$/m,
+      );
+    });
+
+    it("should reject a key whose face is covered by another block", () => {
+      const level = {
+        ...validLevel,
+        items: [{ type: "key", pos: [0, 0, 0], face: "+x" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[0\]\.face: the "\+x" face of \[0, 0, 0\] is covered by the block at \[1, 0, 0\]$/m,
+      );
+    });
+
+    it("should reject two keys on the same face", () => {
+      const level = {
+        ...validLevel,
+        items: [
+          { type: "key", pos: [1, 0, 0], face: "+x" },
+          { type: "key", pos: [1, 0, 0], face: "+x" },
+        ],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[1\]: a key is already on this face \(items\[0\]\)$/m,
+      );
+    });
+
+    it("should reject a key on the exit's face", () => {
+      const level = {
+        ...validLevel,
+        items: [{ type: "key", pos: [1, 0, 0], face: "+y" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[0\]: must not be on the exit's face$/m,
+      );
+    });
+
+    it("should reject a key on the start face", () => {
+      const level = {
+        ...validLevel,
+        items: [{ type: "key", pos: [0, 0, 0], face: "+y" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[0\]: must not be on the start face$/m,
+      );
+    });
+
+    it("should reject an exit whose face is covered by another block", () => {
+      const level = {
+        ...validLevel,
+        blocks: [...validLevel.blocks, { pos: [1, 1, 0] }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- exit\.face: the "\+y" face of \[1, 0, 0\] is covered by the block at \[1, 1, 0\]$/m,
+      );
+    });
+
     it("should reject a level whose start block does not exist", () => {
       const level = {
         ...validLevel,

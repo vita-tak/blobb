@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createBlockSet } from "@/game/core/blocks";
 import type { Vec3 } from "@/game/core/direction";
+import type { Face } from "@/game/core/items";
 import type { Command, GameState } from "@/game/core/step";
 import { createControls } from "@/game/input/controls";
 import { createPlayer, type PlayerTuning } from "@/game/render/player";
@@ -52,6 +53,8 @@ function play(
     height: number;
     center: Vec3;
     up: string;
+    /** Keys left where the ball has actually got to, which is what the player sees. */
+    keysLeft: number;
   }[] = [];
   const pending = [...keys];
 
@@ -70,6 +73,7 @@ function play(
       height: player.view().center.y,
       center: player.view().center.toArray(),
       up: player.state.ball.up,
+      keysLeft: player.arrived.keysLeft?.length ?? 0,
     });
   }
   return { player, samples };
@@ -837,5 +841,186 @@ describe("player: a late Space at an inner corner", () => {
     // After touching it: from the wall tile, with nothing two tiles up, so a fall.
     const after = play(slow, pressAt(0.08), 3.5, start);
     expect(after.player.state.ball).toEqual(start.ball);
+  });
+});
+
+describe("player: keys and the exit", () => {
+  const key = (x: number): Face => ({ pos: [x, 0, 0], face: "+y" });
+  const withItems = (keysLeft: Face[], exit?: Face): GameState => ({
+    ...floor(),
+    keysLeft,
+    exit,
+  });
+
+  it("should take a key when the ball reaches the middle of its tile, not when the roll starts", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+      ],
+      1,
+      withItems([key(1)]),
+    );
+
+    const taken = samples.findIndex((s) => s.keysLeft === 0);
+    expect(taken).toBeGreaterThan(0);
+    expect(samples[taken].center[0]).toBeCloseTo(1);
+    expect(samples[taken - 1].center[0]).toBeLessThan(1);
+  });
+
+  it("should take a key it lands on after a jump from a roll, and leave one it jumps over", () => {
+    const keys = Array.from({ length: 9 }, (_, i) => key(i + 1));
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.8, press: "jump" },
+        { at: 0.85, release: "jump" },
+        { at: 0.9, release: "forward" },
+      ],
+      3,
+      withItems(keys),
+    );
+
+    const jumpFrame = samples.findIndex(
+      (s, i) => i > 0 && s.pos[0] - samples[i - 1].pos[0] === 2,
+    );
+    const from = samples[jumpFrame - 1].pos[0];
+    expect(player.arrived.ball.pos).toEqual([from + 2, 0, 0]);
+    expect(player.arrived.keysLeft).toContainEqual(key(from + 1));
+    expect(player.arrived.keysLeft).not.toContainEqual(key(from + 2));
+  });
+
+  it("should leave the key on the next tile when a late Space jumps from the tile before it", () => {
+    const keys = Array.from({ length: 9 }, (_, i) => key(i + 1));
+    // When the ball, rolling with W held, passes the middle of tile 2 on its way to tile 3.
+    const passed = play(
+      DEFAULTS,
+      [{ at: 0, press: "forward" }],
+      2,
+      withItems(keys),
+    ).samples.find((s) => s.pos[0] === 3)!.time;
+
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.05, press: "jump" },
+        { at: passed + 0.06, release: "jump" },
+        { at: passed + 0.07, release: "forward" },
+      ],
+      3,
+      withItems(keys),
+    );
+
+    // From tile 2 over tile 3 onto tile 4.
+    expect(player.arrived.ball.pos).toEqual([4, 0, 0]);
+    expect(player.arrived.keysLeft).toContainEqual(key(3));
+    expect(player.arrived.keysLeft).not.toContainEqual(key(4));
+  });
+
+  it("should brake smoothly and stop on the open exit even while W is held", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [{ at: 0, press: "forward" }],
+      3,
+      withItems([], key(3)),
+    );
+
+    expect(player.arrived.ball.pos).toEqual([3, 0, 0]);
+    expect(samples.at(-1)!.center[0]).toBeCloseTo(3);
+    expect(player.speed).toBe(0);
+    // No more abrupt than an ordinary stop when W is let go after a few tiles.
+    const largestDrop = (list: { speed: number }[]) =>
+      Math.max(
+        ...list.map((s, i) => (i === 0 ? 0 : list[i - 1].speed - s.speed)),
+      );
+    const ordinary = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.6, release: "forward" },
+      ],
+      3,
+    ).samples;
+    expect(largestDrop(samples)).toBeLessThanOrEqual(
+      largestDrop(ordinary) + 1e-9,
+    );
+  });
+
+  it("should not roll on after landing on the open exit while W is held", () => {
+    // W and Space together from standing still: a jump forward onto tile 2.
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.02, press: "jump" },
+        { at: 0.05, release: "jump" },
+      ],
+      2,
+      withItems([], key(2)),
+    );
+
+    expect(player.arrived.ball.pos).toEqual([2, 0, 0]);
+    expect(player.speed).toBe(0);
+  });
+
+  it("should take no more moves once the level is complete", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: 1, press: "turnLeft" },
+        { at: 1.05, release: "turnLeft" },
+        { at: 1.3, press: "jump" },
+        { at: 1.35, release: "jump" },
+        { at: 1.6, press: "forward" },
+        { at: 2.5, release: "forward" },
+      ],
+      3,
+      withItems([], key(1)),
+    );
+
+    const completed = { pos: [1, 0, 0], up: "+y", forward: "+x" };
+    expect(player.arrived.ball).toEqual(completed);
+    expect(player.state.ball).toEqual(completed);
+    // Standing still on the exit from the moment it got there.
+    const after = samples.filter((s) => s.time > 0.9);
+    expect(
+      after.every((s) => s.speed === 0 && s.center[1] === after[0].center[1]),
+    ).toBe(true);
+  });
+
+  it("should bring the keys back when the level restarts after a fall", () => {
+    // Three tiles in a row with a key on the middle one: roll onto it, then jump off the end.
+    const shortRow: GameState = {
+      ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+        [2, 0, 0],
+      ]),
+      keysLeft: [key(1)],
+    };
+
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: 1, press: "forward" },
+        { at: 1.02, press: "jump" },
+        { at: 1.05, release: "forward" },
+        { at: 1.07, release: "jump" },
+      ],
+      3,
+      shortRow,
+    );
+
+    expect(samples.some((s) => s.keysLeft === 0)).toBe(true);
+    expect(player.arrived.keysLeft).toEqual([key(1)]);
+    expect(samples.at(-1)!.keysLeft).toBe(1);
   });
 });

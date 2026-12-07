@@ -1,4 +1,5 @@
 import {
+  isComplete,
   step,
   type Ball,
   type Command,
@@ -105,6 +106,11 @@ export type View = {
 export type Player = {
   /** The rules' view: where the ball is going, or has arrived. */
   readonly state: GameState;
+  /**
+   * Where the ball has actually got to: updated when it reaches the middle of a tile or
+   * lands, not when a move starts. Keys and the exit are shown from this.
+   */
+  readonly arrived: GameState;
   readonly speed: number;
   update(dt: number, time: number): void;
   view(): View;
@@ -118,6 +124,7 @@ export function createPlayer(
   radius: number,
 ): Player {
   let state = initial;
+  let arrived = initial;
   let move: Roll | Turn | Jump | Fall | undefined;
   // How the ball was turned when the current move started.
   let orientation = new THREE.Quaternion();
@@ -264,6 +271,7 @@ export function createPlayer(
   // Falling is always a failure: back to the start, with nothing pressed carried over.
   function restart() {
     state = initial;
+    arrived = initial;
     orientation = new THREE.Quaternion();
     move = undefined;
     source.reset();
@@ -308,13 +316,16 @@ export function createPlayer(
     // A jump pressed during a roll happens without stopping: the ball keeps its speed
     // (or speeds up, with W held) to the middle of the next tile and jumps from there.
     const jumpQueued = source.hasQueuedJump();
-    const intent = jumpQueued
-      ? source.isForwardHeld(time)
-        ? "continue"
-        : "hold"
-      : source.continuesForward(time)
-        ? "continue"
-        : "brake";
+    // Rolling onto the open exit: the level is complete there, so the ball always stops on it.
+    const intent = isComplete(state)
+      ? "brake"
+      : jumpQueued
+        ? source.isForwardHeld(time)
+          ? "continue"
+          : "hold"
+        : source.continuesForward(time)
+          ? "continue"
+          : "brake";
     const result = advance(roll.progress, roll.path.length, dt, intent, tuning);
     roll.progress = result.progress;
     if (!result.finished) return;
@@ -323,7 +334,9 @@ export function createPlayer(
       orientation,
     );
     move = undefined;
+    arrived = state;
     const { speed } = result.progress;
+    if (isComplete(state)) return;
     if (source.takeQueuedJump()) {
       startJump("jump", time, {
         startAt: roll.path.centerAt(roll.path.length + result.leftover),
@@ -339,18 +352,24 @@ export function createPlayer(
     get state() {
       return state;
     },
+    get arrived() {
+      return arrived;
+    },
     get speed() {
       if (move?.kind === "roll") return move.progress.speed;
       if (move?.kind === "jump" || move?.kind === "fall") return move.speed;
       return 0;
     },
     update(dt, time) {
-      if (!move) startNext(time);
+      if (!move && !isComplete(state)) startNext(time);
       if (move?.kind === "roll") {
         updateRoll(move, dt, time);
       } else if (move?.kind === "turn") {
         move.elapsed += dt;
-        if (move.elapsed >= tuning.turnDuration) move = undefined;
+        if (move.elapsed >= tuning.turnDuration) {
+          move = undefined;
+          arrived = state;
+        }
       } else if (move?.kind === "jump") {
         // Space and then W within the window: the jump straight up becomes a jump forward
         // from where the ball stood. W is used up; held on, it rolls on after the landing.
@@ -370,7 +389,12 @@ export function createPlayer(
           // Landed with W held: roll on at the jump's speed, without stopping first.
           const { speed } = move;
           move = undefined;
-          if (speed > 0 && source.continuesForward(time)) {
+          arrived = state;
+          if (
+            speed > 0 &&
+            !isComplete(state) &&
+            source.continuesForward(time)
+          ) {
             source.takeQueuedForward();
             startRoll(0, speed, time);
           }

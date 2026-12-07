@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { BlockSet } from "@/game/core/blocks";
-import type { Vec3 } from "@/game/core/direction";
+import { vectorOf, type Vec3 } from "@/game/core/direction";
+import { sameFace, type Face } from "@/game/core/items";
 import {
   clearCameraPose,
   damp,
@@ -12,8 +13,23 @@ import { createPlaceholders } from "./placeholders";
 import type { View } from "./player";
 import type { Tuning } from "./tuning";
 
-/** What the game says each frame: where the ball is, where the player looks, and the blocks. */
-export type Frame = View & { look: Look; blocks: BlockSet };
+/**
+ * What the game says each frame: where the ball is, where the player looks, the blocks, and
+ * the keys and exit as the ball has reached them so far.
+ */
+export type Frame = View & {
+  look: Look;
+  blocks: BlockSet;
+  keysLeft: readonly Face[];
+  exitOpen: boolean;
+};
+
+/** What the level contains, drawn once when the renderer starts. */
+export type Scenery = {
+  blocks: readonly Vec3[];
+  keys: readonly Face[];
+  exit: Face;
+};
 
 export type Renderer = {
   dispose(): void;
@@ -21,6 +37,8 @@ export type Renderer = {
 
 // A long pause, such as a hidden tab, is played as one short frame instead of a jump.
 const MAX_FRAME_SECONDS = 0.1;
+// Radians per second; slow, so the keys catch the eye without distracting.
+const KEY_SPIN_SPEED = 1.2;
 
 /**
  * Draws the level into `container` every frame. `nextFrame` moves the game on by `dt`
@@ -28,7 +46,7 @@ const MAX_FRAME_SECONDS = 0.1;
  */
 export function createRenderer(
   container: HTMLElement,
-  blockPositions: readonly Vec3[],
+  scenery: Scenery,
   tuning: Tuning,
   nextFrame: (dt: number, time: number) => Frame,
 ): Renderer {
@@ -43,11 +61,20 @@ export function createRenderer(
   sun.position.set(3, 5, 2);
   scene.add(sun);
 
-  for (const position of blockPositions) {
+  for (const position of scenery.blocks) {
     const block = placeholders.createBlock();
     block.position.set(...position);
     scene.add(block);
   }
+  const keys = scenery.keys.map((face) => {
+    const key = placeholders.createKey();
+    placeOnFace(key.object, face);
+    scene.add(key.object);
+    return { face, ...key };
+  });
+  const exit = placeholders.createExit();
+  placeOnFace(exit.object, scenery.exit);
+  scene.add(exit.object);
   const ball = placeholders.createBall();
   scene.add(ball);
 
@@ -72,6 +99,13 @@ export function createRenderer(
     const frame = nextFrame(dt, time);
     ball.position.copy(frame.center);
     ball.quaternion.copy(frame.orientation);
+    for (const key of keys) {
+      key.object.visible = frame.keysLeft.some((left) =>
+        sameFace(left, key.face),
+      );
+      key.spin(time * KEY_SPIN_SPEED);
+    }
+    exit.setOpen(frame.exitOpen);
 
     look.sideways = damp(
       look.sideways,
@@ -148,6 +182,15 @@ export function createRenderer(
       renderer.domElement.remove();
     },
   };
+}
+
+const LOCAL_UP = new THREE.Vector3(0, 1, 0);
+
+/** Puts an object built around local +y on the middle of a block face, turned to face out. */
+function placeOnFace(object: THREE.Object3D, { pos, face }: Face) {
+  const normal = new THREE.Vector3(...vectorOf(face));
+  object.position.set(...pos).addScaledVector(normal, 0.5);
+  object.quaternion.setFromUnitVectors(LOCAL_UP, normal);
 }
 
 function toVec3({ x, y, z }: THREE.Vector3): Vec3 {

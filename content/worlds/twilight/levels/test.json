@@ -35,5 +35,12 @@
     { "pos": [3, 0, 5] },
     { "pos": [3, 1, 5] }
   ],
-  "start": { "pos": [0, 0, 1], "up": "+y", "forward": "+x" }
+  "start": { "pos": [0, 0, 1], "up": "+y", "forward": "+x" },
+  "items": [
+    { "type": "key", "pos": [1, 0, 2], "face": "+y" },
+    { "type": "key", "pos": [4, 2, 2], "face": "-x" },
+    { "type": "key", "pos": [-1, 1, 1], "face": "-z" },
+    { "type": "key", "pos": [2, 2, 3], "face": "-y" }
+  ],
+  "exit": { "pos": [3, 1, 5], "face": "+y" }
 }

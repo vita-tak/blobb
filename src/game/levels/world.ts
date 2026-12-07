@@ -25,3 +25,14 @@ export type World = z.infer<typeof worldSchema>;
 export function parseWorld(data: unknown, source: string): World {
   return parseOrThrow(worldSchema, data, `world "${source}"`);
 }
+
+/** The level after `level` in the level order, or undefined when the world is complete. */
+export function nextLevel(world: World, level: string): string | undefined {
+  const index = world.levels.indexOf(level);
+  if (index === -1) {
+    throw new Error(
+      `Level "${level}" is not in the level order of world "${world.name}"`,
+    );
+  }
+  return world.levels[index + 1];
+}

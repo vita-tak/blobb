@@ -1,5 +1,6 @@
 import type { BlockSet } from "./blocks";
 import { cross, move, opposite, type Direction, type Vec3 } from "./direction";
+import { sameFace, type Face } from "./items";
 
 /** `pos` is the block the ball rests on; `up` names the face of that block it rests on. */
 export type Ball = {
@@ -11,6 +12,10 @@ export type Ball = {
 export type GameState = {
   readonly ball: Ball;
   readonly blocks: BlockSet;
+  /** Keys not collected yet. Left out when the level has none. */
+  readonly keysLeft?: readonly Face[];
+  /** Opens when no keys are left. A state without one cannot be completed. */
+  readonly exit?: Face;
 };
 
 export type Command =
@@ -28,7 +33,11 @@ export type GameEvent =
   | { type: "turn"; turn: TurnKind }
   | { type: "jump"; kind: JumpKind }
   // Nothing to land on or attach to: the ball falls and the level restarts.
-  | { type: "fall" };
+  | { type: "fall" }
+  | { type: "key" }
+  // The last key was collected.
+  | { type: "exitOpen" }
+  | { type: "complete" };
 
 export type RollKind = "flat" | "outerEdge" | "innerCorner";
 export type TurnKind = "left" | "right" | "around";
@@ -40,6 +49,7 @@ export type StepResult = {
 };
 
 export function step(state: GameState, command: Command): StepResult {
+  if (isComplete(state)) return { state, events: [] };
   const { ball } = state;
   switch (command) {
     case "forward":
@@ -112,7 +122,7 @@ function jumpUp(state: GameState): StepResult {
 }
 
 function jumped(state: GameState, ball: Ball, kind: JumpKind): StepResult {
-  return { state: { ...state, ball }, events: [{ type: "jump", kind }] };
+  return arrive({ ...state, ball }, [{ type: "jump", kind }]);
 }
 
 function moveTimes(pos: Vec3, direction: Direction, count: number): Vec3 {
@@ -148,7 +158,37 @@ function rollForward(state: GameState): StepResult {
 }
 
 function roll(state: GameState, ball: Ball, kind: RollKind): StepResult {
-  return { state: { ...state, ball }, events: [{ type: "roll", kind }] };
+  return arrive({ ...state, ball }, [{ type: "roll", kind }]);
+}
+
+// The ball has come to rest on a face: whatever sits there takes effect.
+function arrive(state: GameState, events: GameEvent[]): StepResult {
+  const here: Face = { pos: state.ball.pos, face: state.ball.up };
+  const keysLeft = state.keysLeft?.filter((key) => !sameFace(key, here));
+  if (keysLeft && keysLeft.length < (state.keysLeft?.length ?? 0)) {
+    state = { ...state, keysLeft };
+    events = [...events, { type: "key" }];
+    if (isExitOpen(state) && state.exit) {
+      events = [...events, { type: "exitOpen" }];
+    }
+  }
+  if (isComplete(state)) events = [...events, { type: "complete" }];
+  return { state, events };
+}
+
+/** The exit opens once every key is collected, so a level without keys has it open from the start. */
+export function isExitOpen(state: GameState): boolean {
+  return (state.keysLeft?.length ?? 0) === 0;
+}
+
+/** The level is complete when the ball rests on the open exit. */
+export function isComplete(state: GameState): boolean {
+  const { exit, ball } = state;
+  return (
+    exit !== undefined &&
+    isExitOpen(state) &&
+    sameFace(exit, { pos: ball.pos, face: ball.up })
+  );
 }
 
 function turn(
