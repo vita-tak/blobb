@@ -9,6 +9,7 @@ import {
   followStep,
   type Look,
 } from "./placement";
+import { crumbleLook } from "./crumble";
 import { createPlaceholders } from "./placeholders";
 import type { View } from "./player";
 import type { Tuning } from "./tuning";
@@ -26,7 +27,10 @@ export type Frame = View & {
 
 /** What the level contains, drawn once when the renderer starts. */
 export type Scenery = {
+  /** Every block, crumbling ones included. */
   blocks: readonly Vec3[];
+  crumbling: readonly Vec3[];
+  spikes: readonly Face[];
   keys: readonly Face[];
   exit: Face;
 };
@@ -61,10 +65,43 @@ export function createRenderer(
   sun.position.set(3, 5, 2);
   scene.add(sun);
 
+  const posKey = (pos: Vec3) => pos.join(",");
+  const crumblingKeys = new Set(scenery.crumbling.map(posKey));
   for (const position of scenery.blocks) {
+    if (crumblingKeys.has(posKey(position))) continue;
     const block = placeholders.createBlock();
     block.position.set(...position);
     scene.add(block);
+  }
+  const crumblingBlocks = new Map(
+    scenery.crumbling.map((pos) => {
+      const block = placeholders.createCrumblingBlock();
+      block.object.position.set(...pos);
+      // Spikes on a crumbling block shake, fall and fade with it.
+      for (const face of scenery.spikes.filter(
+        (f) => posKey(f.pos) === posKey(pos),
+      )) {
+        const spikes = placeholders.createSpikes();
+        placeOnFace(spikes, face);
+        spikes.position.sub(block.object.position);
+        block.object.add(spikes);
+      }
+      scene.add(block.object);
+      return [
+        posKey(pos),
+        {
+          ...block,
+          home: block.object.position.clone(),
+          fade: makeFadeable(block.object),
+        },
+      ];
+    }),
+  );
+  for (const face of scenery.spikes) {
+    if (crumblingKeys.has(posKey(face.pos))) continue;
+    const spikes = placeholders.createSpikes();
+    placeOnFace(spikes, face);
+    scene.add(spikes);
   }
   const keys = scenery.keys.map((face) => {
     const key = placeholders.createKey();
@@ -76,7 +113,7 @@ export function createRenderer(
   placeOnFace(exit.object, scenery.exit);
   scene.add(exit.object);
   const ball = placeholders.createBall();
-  scene.add(ball);
+  scene.add(ball.object);
 
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -97,8 +134,10 @@ export function createRenderer(
     const dt = Math.min(time - (lastTime ?? time), MAX_FRAME_SECONDS);
 
     const frame = nextFrame(dt, time);
-    ball.position.copy(frame.center);
-    ball.quaternion.copy(frame.orientation);
+    ball.object.position.copy(frame.center);
+    ball.object.quaternion.copy(frame.orientation);
+    ball.setHit(frame.hit);
+    showCrumbling(frame.crumbling, time);
     for (const key of keys) {
       key.object.visible = frame.keysLeft.some((left) =>
         sameFace(left, key.face),
@@ -126,14 +165,15 @@ export function createRenderer(
     const center = toVec3(frame.center);
     // Lifted over the ball, or moved closer, whenever a block would hide it.
     const pose = clearCameraPose(ballFrame, center, tuning, look, frame.blocks);
-    // While the ball falls the camera stays where it is and watches it go.
+    // While the ball falls, or waits on spikes, the camera stays where it is and watches.
+    const watching = frame.falling || frame.hit;
     desiredPosition.copy(
-      frame.falling ? camera.position : new THREE.Vector3(...pose.position),
+      watching ? camera.position : new THREE.Vector3(...pose.position),
     );
     desiredRotation.setFromRotationMatrix(
       lookAt.lookAt(
         desiredPosition,
-        frame.falling ? frame.center : new THREE.Vector3(...pose.target),
+        watching ? frame.center : new THREE.Vector3(...pose.target),
         new THREE.Vector3(...pose.up),
       ),
     );
@@ -164,6 +204,34 @@ export function createRenderer(
     renderer.render(scene, camera);
   });
 
+  // Blocks the ball has not reached stand still as built; after a restart that is all of them.
+  function showCrumbling(reached: Frame["crumbling"], time: number) {
+    for (const block of crumblingBlocks.values()) {
+      block.object.position.copy(block.home);
+      block.object.visible = true;
+      block.setCracks(0);
+      block.fade.set(1);
+    }
+    reached.forEach(({ pos, away, elapsed }, i) => {
+      const block = crumblingBlocks.get(posKey(pos));
+      if (!block) return;
+      const look = crumbleLook(elapsed, tuning.crumbleDelay);
+      block.setCracks(look.cracks);
+      block.fade.set(look.opacity);
+      block.object.visible = !look.gone;
+      // Uneven frequencies, different for each block, so the shake looks restless.
+      block.object.position
+        .addScaledVector(new THREE.Vector3(...vectorOf(away)), look.drop)
+        .add(
+          new THREE.Vector3(
+            Math.sin(time * 53 + i),
+            Math.sin(time * 61 + i * 2),
+            Math.sin(time * 47 + i * 3),
+          ).multiplyScalar(look.shake),
+        );
+    });
+  }
+
   const resizeObserver = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = container;
     if (clientWidth === 0 || clientHeight === 0) return;
@@ -177,9 +245,37 @@ export function createRenderer(
     dispose() {
       renderer.setAnimationLoop(null);
       resizeObserver.disconnect();
+      for (const block of crumblingBlocks.values()) {
+        block.dispose();
+        block.fade.dispose();
+      }
       placeholders.dispose();
       renderer.dispose();
       renderer.domElement.remove();
+    },
+  };
+}
+
+/**
+ * Gives every mesh and line under `object` its own copy of its material, so the object can
+ * fade out without fading everything else that shares the material.
+ */
+function makeFadeable(object: THREE.Object3D) {
+  const copies: THREE.Material[] = [];
+  object.traverse((child) => {
+    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+      const copy = (child.material as THREE.Material).clone();
+      copy.transparent = true;
+      child.material = copy;
+      copies.push(copy);
+    }
+  });
+  return {
+    set(opacity: number) {
+      for (const copy of copies) copy.opacity = opacity;
+    },
+    dispose() {
+      for (const copy of copies) copy.dispose();
     },
   };
 }

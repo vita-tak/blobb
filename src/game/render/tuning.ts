@@ -26,6 +26,7 @@ export const DEFAULT_TUNING: Tuning = {
   runningJumpMin: 0.3,
   runningJumpMax: 0.8,
   lateJumpMargin: 0.1,
+  crumbleDelay: 2,
   cameraDistance: 4,
   cameraHeight: 3,
   cameraLookAhead: 1,

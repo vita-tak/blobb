@@ -1,5 +1,7 @@
+import { crumble, isCrumbling } from "@/game/core/hazards";
 import {
   isComplete,
+  isOnSpikes,
   step,
   type Ball,
   type Command,
@@ -8,15 +10,23 @@ import {
 } from "@/game/core/step";
 import * as THREE from "three";
 import {
+  DROP_ACCELERATION,
+  dropPath,
   frameAt,
   jumpPath,
+  landingDrop,
   rollPath,
   rollRotation,
   type Frame,
   type JumpPath,
   type RollPath,
 } from "./motion";
-import { vectorOf } from "@/game/core/direction";
+import {
+  opposite,
+  vectorOf,
+  type Direction,
+  type Vec3,
+} from "@/game/core/direction";
 import { ballCenter } from "./placement";
 import { advance, type Progress, type SpeedTuning } from "./speed";
 
@@ -55,6 +65,8 @@ export type PlayerTuning = SpeedTuning & {
   runningJumpMax: number;
   /** Seconds after passing the middle of a tile in which Space still jumps from that tile. */
   lateJumpMargin: number;
+  /** Seconds from the ball reaching a crumbling block until the block falls. */
+  crumbleDelay: number;
 };
 
 type Roll = {
@@ -83,6 +95,8 @@ type Jump = {
   /** Set for a jump straight up: when it started, and the state before it. */
   straightUp?: { time: number; before: GameState };
 };
+// The ball came to rest on spikes and waits there for the restart.
+type Hit = { kind: "hit"; elapsed: number };
 type Fall = {
   kind: "fall";
   from: Ball;
@@ -90,7 +104,24 @@ type Fall = {
   elapsed: number;
   duration: number;
   speed: number;
+  /** The level restarts when `elapsed` reaches this. */
+  restartAt: number;
 };
+
+/** A crumbling block the ball has reached: it falls `crumbleDelay` seconds after that. */
+type CrumbleTimer = {
+  pos: Vec3;
+  /** The direction it falls: away from the face the ball first reached. */
+  away: Direction;
+  elapsed: number;
+  fallen: boolean;
+};
+
+/** A crumbling block counting down or falling, for drawing it. */
+export type CrumblingView = { pos: Vec3; away: Direction; elapsed: number };
+
+/** The ball as it is seen right now, without what the view adds about the level. */
+type Seen = Omit<View, "restarted" | "crumbling">;
 
 /** What to draw this frame. */
 export type View = {
@@ -99,6 +130,10 @@ export type View = {
   frame: Frame;
   /** The ball is falling into the void; the camera stays and watches. */
   falling: boolean;
+  /** The ball is on spikes, waiting for the restart. */
+  hit: boolean;
+  /** Every crumbling block the ball has reached since the level started. */
+  crumbling: CrumblingView[];
   /** The level has just restarted, so the camera should jump to the start view. */
   restarted: boolean;
 };
@@ -125,10 +160,122 @@ export function createPlayer(
 ): Player {
   let state = initial;
   let arrived = initial;
-  let move: Roll | Turn | Jump | Fall | undefined;
+  let move: Roll | Turn | Jump | Fall | Hit | undefined;
   // How the ball was turned when the current move started.
   let orientation = new THREE.Quaternion();
   let restarted = false;
+  let timers: CrumbleTimer[] = [];
+
+  // The ball has come to rest on a face. Reaching a crumbling block starts its timer, once.
+  function arrive(next: GameState) {
+    arrived = next;
+    const { pos, up } = next.ball;
+    if (isCrumbling(next, pos) && !timers.some((t) => samePos(t.pos, pos))) {
+      timers.push({ pos, away: opposite(up), elapsed: 0, fallen: false });
+    }
+  }
+
+  function updateTimers(dt: number) {
+    for (const timer of timers) {
+      timer.elapsed += dt;
+      if (!timer.fallen && timer.elapsed >= tuning.crumbleDelay) {
+        timer.fallen = true;
+        dropBlock(timer);
+      }
+    }
+  }
+
+  function dropBlock(timer: CrumbleTimer) {
+    const result = crumble(state, timer.pos);
+    // The other states keep their ball and only lose the block, so nothing later jumps off
+    // it, and the ball arrives below only when it gets there.
+    const withoutBlock = (other: GameState): GameState => ({
+      ...other,
+      blocks: result.state.blocks,
+      crumbling: result.state.crumbling,
+      spikes: result.state.spikes,
+    });
+    arrived = withoutBlock(arrived);
+    if (move?.kind === "roll") {
+      move.before = withoutBlock(move.before);
+      if (move.previous)
+        move.previous.before = withoutBlock(move.previous.before);
+    }
+    // A ball already on its way out of the level is not moved again.
+    if (move?.kind === "fall" || move?.kind === "hit") {
+      state = withoutBlock(state);
+      return;
+    }
+    // Where the ball is now, before the rules move it.
+    const seen = currentView();
+    state = result.state;
+    const types = result.events.map((e) => e.type);
+    if (types.includes("drop")) dropOntoBlockBelow(timer, seen);
+    else if (types.includes("fall")) fallWithBlock(timer, seen);
+  }
+
+  // Unless the block falls the same way as the ball, the ball waits until it is out of the way.
+  function waitForBlock(timer: CrumbleTimer): number {
+    return timer.away === opposite(state.ball.up)
+      ? 0
+      : Math.sqrt((2 * (1 + radius)) / DROP_ACCELERATION);
+  }
+
+  // The rules have already put the ball on the block below; it now gets there, and arrives
+  // as after a jump.
+  function dropOntoBlockBelow(timer: CrumbleTimer, seen: Seen) {
+    const { center, orientation: turned } = seen;
+    orientation = turned;
+    const drop = dropPath(
+      center,
+      new THREE.Vector3(...ballCenter(state.ball, radius)),
+      new THREE.Vector3(...vectorOf(state.ball.up)),
+      waitForBlock(timer),
+    );
+    move = {
+      kind: "jump",
+      from: state.ball,
+      path: { centerAt: (progress) => drop.centerAt(progress * drop.duration) },
+      elapsed: 0,
+      duration: drop.duration,
+      // Comes to a stop: a held W starts a new roll from rest.
+      speed: 0,
+    };
+  }
+
+  // In the air the ball carries on along its arc past where it would have landed; otherwise
+  // it drops from where it is, with nothing to stop it.
+  function fallWithBlock(timer: CrumbleTimer, seen: Seen) {
+    if (move?.kind === "jump") {
+      const { from, path, elapsed, duration, speed } = move;
+      move = {
+        kind: "fall",
+        from,
+        path,
+        elapsed,
+        duration,
+        speed,
+        restartAt: elapsed + tuning.fallDuration,
+      };
+      return;
+    }
+    const { center, orientation: turned } = seen;
+    orientation = turned;
+    const up = new THREE.Vector3(...vectorOf(state.ball.up));
+    const farBelow = new THREE.Vector3(
+      ...ballCenter(state.ball, radius),
+    ).addScaledVector(up, -1000);
+    move = {
+      kind: "fall",
+      from: state.ball,
+      path: dropPath(center, farBelow, up, waitForBlock(timer)),
+      elapsed: 0,
+      // The drop path is measured in seconds.
+      duration: 1,
+      speed: 0,
+      restartAt: tuning.fallDuration,
+    };
+  }
 
   function startRoll(
     distance: number,
@@ -253,15 +400,31 @@ export function createPlayer(
             tuning.runningJumpMax,
           );
     const speed = ahead / duration;
+    const landing = landingDrop(
+      path,
+      duration,
+      new THREE.Vector3(...ballCenter(result.state.ball, radius)),
+      new THREE.Vector3(...vectorOf(from.up)),
+    );
     move =
       kind === "fall"
-        ? { kind: "fall", from, path, elapsed: 0, duration, speed }
-        : {
-            kind: "jump",
+        ? {
+            kind: "fall",
             from,
             path,
             elapsed: 0,
             duration,
+            speed,
+            restartAt: tuning.fallDuration,
+          }
+        : {
+            kind: "jump",
+            from,
+            path: {
+              centerAt: (p) => landing.centerAt(p * landing.duration),
+            },
+            elapsed: 0,
+            duration: landing.duration,
             speed,
             straightUp: command === "jumpUp" ? { time, before } : undefined,
           };
@@ -272,6 +435,7 @@ export function createPlayer(
   function restart() {
     state = initial;
     arrived = initial;
+    timers = [];
     orientation = new THREE.Quaternion();
     move = undefined;
     source.reset();
@@ -284,6 +448,7 @@ export function createPlayer(
     if (
       roll.fromRest &&
       time - roll.startedAt <= tuning.jumpComboWindow &&
+      standsOn(roll.before) &&
       source.takeQueuedJump()
     ) {
       // A standing jump, but from where the ball has got to, so it never moves back.
@@ -300,7 +465,9 @@ export function createPlayer(
     // A late Space: the jump counts from the tile just left, starting from where the ball
     // has got to, at its speed and turned the way it is, so nothing jumps back.
     const late = source.hasQueuedJump() ? rollJustLeft(roll, time) : undefined;
-    if (late) {
+    // A block that has crumbled away cannot be jumped from: the Space then counts for the
+    // middle of the next tile instead.
+    if (late && standsOn(late.before)) {
       source.takeQueuedJump();
       const { distance, speed } = roll.progress;
       orientation = rollRotation(roll.from, distance, radius).multiply(
@@ -316,16 +483,17 @@ export function createPlayer(
     // A jump pressed during a roll happens without stopping: the ball keeps its speed
     // (or speeds up, with W held) to the middle of the next tile and jumps from there.
     const jumpQueued = source.hasQueuedJump();
-    // Rolling onto the open exit: the level is complete there, so the ball always stops on it.
-    const intent = isComplete(state)
-      ? "brake"
-      : jumpQueued
-        ? source.isForwardHeld(time)
-          ? "continue"
-          : "hold"
-        : source.continuesForward(time)
-          ? "continue"
-          : "brake";
+    // Rolling onto the open exit or onto spikes: the ball always stops there.
+    const intent =
+      isComplete(state) || isOnSpikes(state)
+        ? "brake"
+        : jumpQueued
+          ? source.isForwardHeld(time)
+            ? "continue"
+            : "hold"
+          : source.continuesForward(time)
+            ? "continue"
+            : "brake";
     const result = advance(roll.progress, roll.path.length, dt, intent, tuning);
     roll.progress = result.progress;
     if (!result.finished) return;
@@ -334,8 +502,12 @@ export function createPlayer(
       orientation,
     );
     move = undefined;
-    arrived = state;
+    arrive(state);
     const { speed } = result.progress;
+    if (isOnSpikes(state)) {
+      move = { kind: "hit", elapsed: 0 };
+      return;
+    }
     if (isComplete(state)) return;
     if (source.takeQueuedJump()) {
       startJump("jump", time, {
@@ -361,6 +533,7 @@ export function createPlayer(
       return 0;
     },
     update(dt, time) {
+      updateTimers(dt);
       if (!move && !isComplete(state)) startNext(time);
       if (move?.kind === "roll") {
         updateRoll(move, dt, time);
@@ -368,7 +541,7 @@ export function createPlayer(
         move.elapsed += dt;
         if (move.elapsed >= tuning.turnDuration) {
           move = undefined;
-          arrived = state;
+          arrive(state);
         }
       } else if (move?.kind === "jump") {
         // Space and then W within the window: the jump straight up becomes a jump forward
@@ -389,8 +562,10 @@ export function createPlayer(
           // Landed with W held: roll on at the jump's speed, without stopping first.
           const { speed } = move;
           move = undefined;
-          arrived = state;
-          if (
+          arrive(state);
+          if (isOnSpikes(state)) {
+            move = { kind: "hit", elapsed: 0 };
+          } else if (
             speed > 0 &&
             !isComplete(state) &&
             source.continuesForward(time)
@@ -401,17 +576,28 @@ export function createPlayer(
         }
       } else if (move?.kind === "fall") {
         move.elapsed += dt;
+        if (move.elapsed >= move.restartAt) restart();
+      } else if (move?.kind === "hit") {
+        move.elapsed += dt;
         if (move.elapsed >= tuning.fallDuration) restart();
       }
     },
     view() {
       const justRestarted = restarted;
       restarted = false;
-      return { ...currentView(), restarted: justRestarted };
+      return {
+        ...currentView(),
+        crumbling: timers.map(({ pos, away, elapsed }) => ({
+          pos,
+          away,
+          elapsed,
+        })),
+        restarted: justRestarted,
+      };
     },
   };
 
-  function currentView(): Omit<View, "restarted"> {
+  function currentView(): Seen {
     if (move?.kind === "jump" || move?.kind === "fall") {
       const progress = move.elapsed / move.duration;
       // A fall carries on along the arc past where it would have landed.
@@ -423,6 +609,7 @@ export function createPlayer(
         orientation: orientation.clone(),
         frame: frameAt(move.from, to, ease(Math.min(progress, 1), 1)),
         falling: move.kind === "fall",
+        hit: false,
       };
     }
     if (move?.kind === "roll") {
@@ -438,6 +625,7 @@ export function createPlayer(
           ease(distance / move.path.length, 1),
         ),
         falling: false,
+        hit: false,
       };
     }
     // The ball itself does not spin when it turns, only its direction (and the camera) does.
@@ -451,10 +639,24 @@ export function createPlayer(
     return {
       center: new THREE.Vector3(...ballCenter(state.ball, radius)),
       orientation: orientation.clone(),
-      frame: frameAt(move?.from ?? state.ball, state.ball, progress),
+      frame: frameAt(
+        move?.kind === "turn" ? move.from : state.ball,
+        state.ball,
+        progress,
+      ),
       falling: false,
+      hit: move?.kind === "hit",
     };
   }
+}
+
+/** Whether the block the ball rests on in `state` is still there. */
+function standsOn(state: GameState): boolean {
+  return state.blocks.has(state.ball.pos);
+}
+
+function samePos(a: Vec3, b: Vec3): boolean {
+  return a.every((v, i) => v === b[i]);
 }
 
 function sameBall(a: Ball, b: Ball): boolean {

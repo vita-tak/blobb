@@ -19,13 +19,22 @@ export const levelSchema = z
   .strictObject({
     id: z.string().min(1),
     version: z.literal(1),
-    blocks: z.array(z.strictObject({ pos: position })),
+    blocks: z.array(
+      z.strictObject({
+        pos: position,
+        type: z.literal("crumbling").optional(),
+      }),
+    ),
     start: z.strictObject({ pos: position, up: direction, forward: direction }),
     // Only keys for now; other item types are rejected until they exist.
     items: z
       .array(z.strictObject({ type: z.literal("key"), ...face.shape }))
       .default([]),
     exit: face,
+    // Only spikes for now; slippery tiles and moving parts come later.
+    hazards: z
+      .array(z.strictObject({ type: z.literal("spikes"), ...face.shape }))
+      .default([]),
   })
   // Zod skips these rules when the structure is wrong (for example a missing field), so they can
   // rely on every field being present.
@@ -46,7 +55,17 @@ export const levelSchema = z
     });
 
     const blocks = createBlockSet(level.blocks.map((block) => block.pos));
+    const crumbling = createBlockSet(crumblingPositions(level.blocks));
     const { start } = level;
+
+    // The ball would rest on it before the first move, when no timer could have started.
+    if (crumbling.has(start.pos)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["start", "pos"],
+        message: "must not be a crumbling block",
+      });
+    }
 
     // Something can only rest on a face of a block that exists, and that no block covers.
     const checkFreeFace = (
@@ -72,8 +91,21 @@ export const levelSchema = z
       }
     };
 
+    // Whatever sits on a crumbling block falls with it, so a key could be lost and the exit
+    // gone, leaving the level impossible.
+    const checkNotCrumbling = (pos: Vec3, path: (string | number)[]) => {
+      if (crumbling.has(pos)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...path, "pos"],
+          message: "must not be on a crumbling block",
+        });
+      }
+    };
+
     checkFreeFace(start.pos, start.up, ["start"], "up");
     checkFreeFace(level.exit.pos, level.exit.face, ["exit"], "face");
+    checkNotCrumbling(level.exit.pos, ["exit"]);
 
     // Nothing may sit where the ball starts: it would be taken or reached before the first move.
     const startFace: Face = { pos: start.pos, face: start.up };
@@ -87,6 +119,7 @@ export const levelSchema = z
 
     level.items.forEach((item, i) => {
       checkFreeFace(item.pos, item.face, ["items", i], "face");
+      checkNotCrumbling(item.pos, ["items", i]);
       const first = level.items.findIndex((other) => sameFace(other, item));
       if (first !== i) {
         ctx.addIssue({
@@ -111,6 +144,41 @@ export const levelSchema = z
       }
     });
 
+    level.hazards.forEach((spikes, i) => {
+      const path = ["hazards", i];
+      checkFreeFace(spikes.pos, spikes.face, path, "face");
+      const first = level.hazards.findIndex((other) => sameFace(other, spikes));
+      if (first !== i) {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message: `spikes are already on this face (hazards[${first}])`,
+        });
+      }
+      // The start, the exit and keys must be reachable without touching spikes.
+      if (sameFace(spikes, startFace)) {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message: "must not be on the start face",
+        });
+      }
+      if (sameFace(spikes, level.exit)) {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message: "must not be on the exit's face",
+        });
+      }
+      if (level.items.some((item) => sameFace(item, spikes))) {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message: "must not be on a key's face",
+        });
+      }
+    });
+
     if (start.forward === start.up || start.forward === opposite(start.up)) {
       ctx.addIssue({
         code: "custom",
@@ -119,6 +187,14 @@ export const levelSchema = z
       });
     }
   });
+
+function crumblingPositions(
+  blocks: readonly { pos: Vec3; type?: "crumbling" }[],
+): Vec3[] {
+  return blocks
+    .filter((block) => block.type === "crumbling")
+    .map((block) => block.pos);
+}
 
 function formatPos(pos: readonly number[]): string {
   return `[${pos.join(", ")}]`;
@@ -136,5 +212,7 @@ export function createGameState(level: Level): GameState {
     blocks: createBlockSet(level.blocks.map((block) => block.pos)),
     keysLeft: level.items.map(({ pos, face }) => ({ pos, face })),
     exit: level.exit,
+    spikes: level.hazards.map(({ pos, face }) => ({ pos, face })),
+    crumbling: createBlockSet(crumblingPositions(level.blocks)),
   };
 }

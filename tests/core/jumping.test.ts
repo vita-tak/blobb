@@ -80,7 +80,7 @@ describe("jumping", () => {
     });
   });
 
-  it("should fall rather than land on the tile just ahead (case 4)", () => {
+  it("should land on the tile just ahead when there is nothing below two tiles ahead (case 4)", () => {
     const result = step(
       sideView(`
         h1   o  .  .
@@ -89,7 +89,238 @@ describe("jumping", () => {
       "jump",
     );
 
-    expect(result.events).toEqual([{ type: "fall" }]);
+    expect(result.state.ball).toEqual({
+      pos: cell(1, 0),
+      up: "+y",
+      forward: "+x",
+    });
+    expect(result.events).toEqual([{ type: "jump", kind: "land" }]);
+  });
+
+  describe("one level lower (M7b)", () => {
+    it("should land one level lower when the tile two ahead has a block below it (case 18)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball).toEqual({
+        pos: cell(2, -1),
+        up: "+y",
+        forward: "+x",
+      });
+      expect(result.events).toEqual([{ type: "jump", kind: "land" }]);
+    });
+
+    it("should land one level lower over a block on the tile just ahead (case 19)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  #  .
+          h-1  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball.pos).toEqual(cell(2, -1));
+    });
+
+    it("should land one level lower under a ceiling above the starting tile (case 20)", () => {
+      const result = step(
+        sideView(`
+          h2   #  .  .
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball.pos).toEqual(cell(2, -1));
+    });
+
+    it("should land two levels lower when the nearest block two tiles ahead is two levels down (case 21)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  .  .
+          h-2  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball).toEqual({
+        pos: cell(2, -2),
+        up: "+y",
+        forward: "+x",
+      });
+      expect(result.events).toEqual([{ type: "jump", kind: "land" }]);
+    });
+
+    it("should land on the tile just ahead one level down when there is nothing below two tiles ahead (case 22)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  #  .
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball).toEqual({
+        pos: cell(1, -1),
+        up: "+y",
+        forward: "+x",
+      });
+      expect(result.events).toEqual([{ type: "jump", kind: "land" }]);
+    });
+
+    it("should land on the first block below two tiles ahead, however deep (case 25)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  .  .
+          h-5  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball.pos).toEqual(cell(2, -5));
+      expect(result.events).toEqual([{ type: "jump", kind: "land" }]);
+    });
+
+    it("should land on the highest of several blocks below two tiles ahead (case 26)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  .  .
+          h-3  .  .  #
+          h-5  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball.pos).toEqual(cell(2, -3));
+    });
+
+    it("should land below two tiles ahead before the block just ahead, even if that is closer (case 27)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  #  .
+          h-3  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball.pos).toEqual(cell(2, -3));
+    });
+
+    it("should land below two tiles ahead before the floor just ahead (case 28)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  .
+          h0   #  #  .
+          h-2  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.state.ball.pos).toEqual(cell(2, -2));
+    });
+
+    it("should fall when nothing is below the tile just ahead or two tiles ahead, whatever is further away", () => {
+      const start = sideView(`
+        h1   o  .  .  .
+        h0   #  .  .  .
+        h-3  #  .  .  #
+      `);
+
+      const result = step(start, "jump");
+
+      expect(result.events).toEqual([{ type: "fall" }]);
+      expect(result.state.ball).toEqual(start.ball);
+    });
+
+    it("should attach to a wall two tiles ahead rather than land one level lower (case 23)", () => {
+      const result = step(
+        sideView(`
+          h1   o  .  #
+          h0   #  .  .
+          h-1  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.events).toEqual([{ type: "jump", kind: "wall" }]);
+      expect(result.state.ball.pos).toEqual(cell(2, 1));
+    });
+
+    it("should attach to a ceiling two tiles ahead rather than land one level lower (case 24)", () => {
+      const result = step(
+        sideView(`
+          h2   .  .  #
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  .  #
+        `),
+        "jump",
+      );
+
+      expect(result.events).toEqual([{ type: "jump", kind: "ceiling" }]);
+      expect(result.state.ball.pos).toEqual(cell(2, 2));
+    });
+
+    it("should count landing one level lower as arriving, taking a key there", () => {
+      const start = sideView(`
+        h1   o  .  .
+        h0   #  .  .
+        h-1  .  .  #
+      `);
+      const key = { pos: cell(2, -1), face: "+y" as const };
+
+      const result = step({ ...start, keysLeft: [key] }, "jump");
+
+      expect(result.state.keysLeft).toEqual([]);
+      expect(result.events).toContainEqual({ type: "key" });
+    });
+
+    it("should count landing several levels lower as arriving, taking a key and hitting spikes there", () => {
+      const start = sideView(`
+        h1   o  .  .
+        h0   #  .  .
+        h-4  .  .  #
+      `);
+      const face = { pos: cell(2, -4), face: "+y" as const };
+
+      expect(
+        step({ ...start, keysLeft: [face] }, "jump").events,
+      ).toContainEqual({ type: "key" });
+      expect(step({ ...start, spikes: [face] }, "jump").events).toContainEqual({
+        type: "spikes",
+      });
+    });
+
+    it("should count landing one level lower as arriving, hitting spikes there", () => {
+      const start = sideView(`
+        h1   o  .  .
+        h0   #  .  .
+        h-1  .  .  #
+      `);
+
+      const result = step(
+        { ...start, spikes: [{ pos: cell(2, -1), face: "+y" }] },
+        "jump",
+      );
+
+      expect(result.events).toContainEqual({ type: "spikes" });
+    });
   });
 
   describe("onto a wall", () => {
@@ -353,6 +584,38 @@ describe("jumping", () => {
       );
 
       expect(result.state.ball).toEqual({ pos: cell(2, 0, frame), ...frame });
+    });
+
+    it("should land one level lower (case 18)", () => {
+      const result = step(
+        sideView(
+          `
+          h1   o  .  .
+          h0   #  .  .
+          h-1  .  .  #
+        `,
+          frame,
+        ),
+        "jump",
+      );
+
+      expect(result.state.ball).toEqual({ pos: cell(2, -1, frame), ...frame });
+    });
+
+    it("should land on the first block several levels lower (case 25)", () => {
+      const result = step(
+        sideView(
+          `
+          h1   o  .  .
+          h0   #  .  .
+          h-3  .  .  #
+        `,
+          frame,
+        ),
+        "jump",
+      );
+
+      expect(result.state.ball).toEqual({ pos: cell(2, -3, frame), ...frame });
     });
 
     it("should attach to the second block of a wall directly ahead (case 5)", () => {

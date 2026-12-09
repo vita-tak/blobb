@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createBlockSet } from "@/game/core/blocks";
+import { createBlockSet, type BlockSet } from "@/game/core/blocks";
 import type { Vec3 } from "@/game/core/direction";
 import type { Face } from "@/game/core/items";
 import type { Command, GameState } from "@/game/core/step";
 import { createControls } from "@/game/input/controls";
+import { crumbleLook } from "@/game/render/crumble";
+import { DROP_ACCELERATION } from "@/game/render/motion";
 import { createPlayer, type PlayerTuning } from "@/game/render/player";
 
 const DEFAULTS: PlayerTuning = {
@@ -20,6 +22,7 @@ const DEFAULTS: PlayerTuning = {
   runningJumpMin: 0.3,
   runningJumpMax: 0.8,
   lateJumpMargin: 0.1,
+  crumbleDelay: 2,
 };
 const FRAME = 1 / 60;
 
@@ -55,6 +58,11 @@ function play(
     up: string;
     /** Keys left where the ball has actually got to, which is what the player sees. */
     keysLeft: number;
+    hit: boolean;
+    falling: boolean;
+    arrivedPos: Vec3;
+    /** The blocks as the rules see them, without any crumbling block that has fallen. */
+    blocks: BlockSet;
   }[] = [];
   const pending = [...keys];
 
@@ -74,6 +82,10 @@ function play(
       center: player.view().center.toArray(),
       up: player.state.ball.up,
       keysLeft: player.arrived.keysLeft?.length ?? 0,
+      hit: player.view().hit,
+      falling: player.view().falling,
+      arrivedPos: player.arrived.ball.pos,
+      blocks: player.state.blocks,
     });
   }
   return { player, samples };
@@ -258,13 +270,12 @@ describe("player", () => {
   });
 
   describe("falling", () => {
-    // Three tiles in a row: roll one tile, then jump off the far end.
+    // Two tiles in a row: roll one tile, then jump off the far end into nothing.
     const shortRow: GameState = {
       ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
       blocks: createBlockSet([
         [0, 0, 0],
         [1, 0, 0],
-        [2, 0, 0],
       ]),
     };
     // A jump forward from standing still takes W and Space pressed together.
@@ -473,12 +484,10 @@ describe("player jumping straight up or forward", () => {
   });
 
   it("should jump straight up after a restart even with W held through it", () => {
+    // A single tile, so a jump forward goes off into nothing.
     const shortRow: GameState = {
       ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
-      blocks: createBlockSet([
-        [0, 0, 0],
-        [1, 0, 0],
-      ]),
+      blocks: createBlockSet([[0, 0, 0]]),
     };
     const { player, samples } = play(
       DEFAULTS,
@@ -994,13 +1003,12 @@ describe("player: keys and the exit", () => {
   });
 
   it("should bring the keys back when the level restarts after a fall", () => {
-    // Three tiles in a row with a key on the middle one: roll onto it, then jump off the end.
+    // Two tiles in a row with a key on the second one: roll onto it, then jump off the end.
     const shortRow: GameState = {
       ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
       blocks: createBlockSet([
         [0, 0, 0],
         [1, 0, 0],
-        [2, 0, 0],
       ]),
       keysLeft: [key(1)],
     };
@@ -1024,3 +1032,889 @@ describe("player: keys and the exit", () => {
     expect(samples.at(-1)!.keysLeft).toBe(1);
   });
 });
+
+describe("player: spikes", () => {
+  const spikesAt = (x: number): Face => ({ pos: [x, 0, 0], face: "+y" });
+  const withSpikes = (...faces: Face[]): GameState => ({
+    ...floor(),
+    spikes: faces,
+  });
+
+  it("should brake smoothly and stop in the middle of the spike tile even while W is held", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [{ at: 0, press: "forward" }],
+      2,
+      withSpikes(spikesAt(3)),
+    );
+
+    const hitAt = samples.findIndex((s) => s.hit);
+    expect(hitAt).toBeGreaterThan(0);
+    expect(samples[hitAt].center[0]).toBeCloseTo(3);
+    expect(samples[hitAt].speed).toBe(0);
+    // No more abrupt than an ordinary stop when W is let go after a few tiles.
+    const largestDrop = (list: { speed: number }[]) =>
+      Math.max(
+        ...list.map((s, i) => (i === 0 ? 0 : list[i - 1].speed - s.speed)),
+      );
+    const ordinary = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.6, release: "forward" },
+      ],
+      3,
+    ).samples;
+    expect(largestDrop(samples.slice(0, hitAt + 1))).toBeLessThanOrEqual(
+      largestDrop(ordinary) + 1e-9,
+    );
+  });
+
+  it("should restart the level one fall duration after the hit, with the keys back", () => {
+    const key: Face = { pos: [1, 0, 0], face: "+y" };
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 1.5, release: "forward" },
+      ],
+      3,
+      { ...withSpikes(spikesAt(2)), keysLeft: [key] },
+    );
+
+    const hitAt = samples.findIndex((s) => s.hit);
+    const backAt = samples.findIndex((s, i) => i > hitAt && !s.hit);
+    expect(samples[hitAt - 1].keysLeft).toBe(0);
+    expect(samples[backAt].time - samples[hitAt].time).toBeCloseTo(
+      DEFAULTS.fallDuration,
+      1,
+    );
+    expect(samples[backAt].pos).toEqual([0, 0, 0]);
+    expect(samples[backAt].keysLeft).toBe(1);
+    // W was held through the restart, so it does not count until pressed again.
+    expect(player.arrived.ball.pos).toEqual([0, 0, 0]);
+  });
+
+  it("should ignore a Space queued for the spike tile", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        // After the W and Space window and the late margin, so it is queued for tile 1.
+        { at: 0.3, press: "jump" },
+        { at: 0.35, release: "jump" },
+      ],
+      1.5,
+      withSpikes(spikesAt(1)),
+    );
+
+    const hitAt = samples.findIndex((s) => s.hit);
+    expect(samples[hitAt].pos).toEqual([1, 0, 0]);
+    expect(samples.slice(hitAt).every((s) => s.hit && s.speed === 0)).toBe(
+      true,
+    );
+  });
+
+  it("should jump over the spikes on a late Space from the tile before them", () => {
+    // When the ball, rolling with W held, passes the middle of tile 2 on its way to tile 3.
+    const passed = play(
+      DEFAULTS,
+      [{ at: 0, press: "forward" }],
+      2,
+    ).samples.find((s) => s.pos[0] === 3)!.time;
+
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.05, press: "jump" },
+        { at: passed + 0.06, release: "jump" },
+        { at: passed + 0.07, release: "forward" },
+      ],
+      3,
+      withSpikes(spikesAt(3)),
+    );
+
+    expect(samples.some((s) => s.hit)).toBe(false);
+    expect(player.arrived.ball.pos).toEqual([4, 0, 0]);
+  });
+});
+
+describe("player: crumbling blocks", () => {
+  const withCrumbling = (...positions: Vec3[]): GameState => ({
+    ...floor(),
+    crumbling: createBlockSet(positions),
+  });
+  const onTile = (x: number) => (s: { arrivedPos: Vec3 }) =>
+    s.arrivedPos[0] === x;
+  const fallen = (x: number) => (s: { blocks: BlockSet }) =>
+    !s.blocks.has([x, 0, 0]);
+
+  it("should drop the block the crumble delay after the ball reaches its middle, and the ball with it", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+      ],
+      3.5,
+      withCrumbling([1, 0, 0]),
+    );
+
+    const arrived = samples.find(onTile(1))!;
+    const fell = samples.findIndex(fallen(1));
+    expect(samples[fell].time - arrived.time).toBeCloseTo(
+      DEFAULTS.crumbleDelay,
+      1,
+    );
+    expect(samples[fell].falling).toBe(true);
+    expect(samples[fell + 10].center[1]).toBeLessThan(samples[fell].center[1]);
+  });
+
+  it("should keep the timer running while the ball turns and jumps straight up on the block", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: 0.9, press: "turnLeft" },
+        { at: 0.95, release: "turnLeft" },
+        { at: 1.3, press: "jump" },
+        { at: 1.35, release: "jump" },
+      ],
+      3.5,
+      withCrumbling([1, 0, 0]),
+    );
+
+    const arrived = samples.find(onTile(1))!;
+    const fell = samples.find(fallen(1))!;
+    expect(fell.time - arrived.time).toBeCloseTo(DEFAULTS.crumbleDelay, 1);
+    expect(fell.falling).toBe(true);
+  });
+
+  it("should leave the ball safe once it has rolled away, and drop the block anyway", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: 1, press: "forward" },
+        { at: 1.05, release: "forward" },
+      ],
+      4,
+      withCrumbling([1, 0, 0]),
+    );
+
+    expect(samples.some(fallen(1))).toBe(true);
+    expect(samples.some((s) => s.falling)).toBe(false);
+    expect(player.arrived.ball.pos).toEqual([2, 0, 0]);
+  });
+
+  it("should roll around an outer edge where the block has fallen", () => {
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: 1, press: "forward" },
+        { at: 1.05, release: "forward" },
+        { at: 3.5, press: "turnAround" },
+        { at: 3.55, release: "turnAround" },
+        { at: 4, press: "forward" },
+        { at: 4.05, release: "forward" },
+      ],
+      5,
+      withCrumbling([1, 0, 0]),
+    );
+
+    expect(player.arrived.ball).toEqual({
+      pos: [2, 0, 0],
+      up: "-x",
+      forward: "-y",
+    });
+  });
+
+  it("should make the ball fall when the block falls during a jump straight up from it", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+      ],
+      1,
+      withCrumbling([1, 0, 0]),
+    );
+    const arrived = samples.find(onTile(1))!.time;
+    const jumpAt = arrived + DEFAULTS.crumbleDelay - 0.2;
+
+    const result = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: jumpAt, press: "jump" },
+        { at: jumpAt + 0.05, release: "jump" },
+      ],
+      jumpAt + 0.9,
+      withCrumbling([1, 0, 0]),
+    ).samples;
+
+    const fell = result.findIndex(fallen(1));
+    expect(result[fell].falling).toBe(true);
+    // Carries on down past where it would have landed.
+    expect(result.at(-1)!.center[1]).toBeLessThan(0.9);
+  });
+
+  it("should not start a timer when the ball jumps over the block", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.02, press: "jump" },
+        { at: 0.05, release: "jump" },
+        { at: 0.06, release: "forward" },
+      ],
+      4,
+      withCrumbling([1, 0, 0]),
+    );
+
+    expect(samples.at(-1)!.arrivedPos).toEqual([2, 0, 0]);
+    expect(samples.some(fallen(1))).toBe(false);
+  });
+
+  it("should bring the block back and restart its timer on a restart", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        // After the restart: onto the block again.
+        { at: 4, press: "forward" },
+        { at: 4.05, release: "forward" },
+      ],
+      7.5,
+      withCrumbling([1, 0, 0]),
+    );
+
+    const firstFall = samples.findIndex(fallen(1));
+    const back = samples.findIndex(
+      (s, i) => i > firstFall && s.blocks.has([1, 0, 0]),
+    );
+    expect(back).toBeGreaterThan(firstFall);
+    const secondArrival = samples.find((s) => s.time > 4 && onTile(1)(s))!;
+    const secondFall = samples.find((s) => s.time > 4 && fallen(1)(s))!;
+    expect(secondFall.time - secondArrival.time).toBeCloseTo(
+      DEFAULTS.crumbleDelay,
+      1,
+    );
+  });
+
+  it("should let the block fall away from the face the ball first reached", () => {
+    // A crumbling wall block in front of the ball: it climbs onto the wall's -x face.
+    const start: GameState = {
+      ...withCrumbling([1, 1, 0]),
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+      ]),
+    };
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+      ],
+      1,
+      start,
+    );
+
+    expect(player.view().crumbling).toEqual([
+      expect.objectContaining({ pos: [1, 1, 0], away: "+x" }),
+    ]);
+  });
+
+  it("should not jump from a fallen block on W and Space together, but from the next tile", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+      ],
+      1,
+      withCrumbling([1, 0, 0]),
+    );
+    // W just before the block falls, and Space just after, within the W and Space window.
+    const falls = samples.find(onTile(1))!.time + DEFAULTS.crumbleDelay;
+
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.05, release: "forward" },
+        { at: falls - 0.04, press: "forward" },
+        { at: falls - 0.02, release: "forward" },
+        { at: falls + 0.03, press: "jump" },
+        { at: falls + 0.05, release: "jump" },
+      ],
+      // A queued jump keeps the slow speed of a roll just started, so it takes a while.
+      falls + 4,
+      withCrumbling([1, 0, 0]),
+    );
+
+    expect(player.arrived.ball.pos).toEqual([4, 0, 0]);
+  });
+
+  it("should not jump from a fallen block on a late Space, but from the next tile", () => {
+    // A short delay, so the block falls while the ball rolls on from it with W held.
+    const tuning = { ...DEFAULTS, crumbleDelay: 0.03 };
+    const passed = play(
+      tuning,
+      [{ at: 0, press: "forward" }],
+      2,
+      withCrumbling([2, 0, 0]),
+    ).samples.find(onTile(2))!.time;
+
+    const { player, samples } = play(
+      tuning,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.05, press: "jump" },
+        { at: passed + 0.06, release: "jump" },
+        { at: passed + 0.07, release: "forward" },
+      ],
+      passed + 2,
+      withCrumbling([2, 0, 0]),
+    );
+
+    expect(
+      samples.find((s) => s.time >= passed + 0.05)!.blocks.has([2, 0, 0]),
+    ).toBe(false);
+    // From tile 3 onto tile 5, not from the fallen tile 2 onto tile 4.
+    expect(player.arrived.ball.pos).toEqual([5, 0, 0]);
+  });
+});
+
+describe("player: landing under a crumbling block (M7b)", () => {
+  // The 10 x 10 floor with a crumbling block at [1, 0, 0] and a block one level below it.
+  const withBlockBelow = (below: Vec3 = [1, -1, 0]): GameState => {
+    const { ball } = floor();
+    const positions: Vec3[] = [below];
+    for (let x = 0; x < 10; x++) {
+      for (let z = 0; z < 10; z++) positions.push([x, 0, z]);
+    }
+    return {
+      ball,
+      blocks: createBlockSet(positions),
+      crumbling: createBlockSet([[1, 0, 0]]),
+    };
+  };
+  const tapOnto: KeyEvent[] = [
+    { at: 0, press: "forward" },
+    { at: 0.05, release: "forward" },
+  ];
+
+  it("should land the ball on the block below when the block it stands on falls, without a restart", () => {
+    const { player, samples } = play(DEFAULTS, tapOnto, 4, withBlockBelow());
+
+    expect(samples.some((s) => s.falling)).toBe(false);
+    expect(player.arrived.ball).toEqual({
+      pos: [1, -1, 0],
+      up: "+y",
+      forward: "+x",
+    });
+  });
+
+  it("should drop with the falling block, taking as long as the block takes to fall one level, without passing through any block", () => {
+    const tuning = DEFAULTS;
+    const start = withBlockBelow();
+    const controls = createControls(tuning);
+    const player = createPlayer(start, controls, tuning, 0.4);
+    controls.press("forward", 0);
+    let fellAt: number | undefined;
+    let landedAt: number | undefined;
+    let previousY = Infinity;
+    for (let frame = 1; frame * FRAME <= 4; frame++) {
+      const time = frame * FRAME;
+      if (time >= 0.05) controls.release("forward");
+      player.update(FRAME, time);
+      const view = player.view();
+      const center = view.center.toArray();
+      const crumbling = view.crumbling.find((c) => c.pos[0] === 1);
+      const look =
+        crumbling && crumbleLook(crumbling.elapsed, tuning.crumbleDelay);
+      if (fellAt === undefined && look && look.drop > 0) fellAt = time;
+      if (landedAt === undefined && player.arrived.ball.pos[1] === -1)
+        landedAt = time;
+
+      // The solid blocks this frame: the floor and the block below, and the crumbling block
+      // where it has fallen to while it is still visible.
+      const solid: Vec3[] = [
+        [0, 0, 0],
+        [2, 0, 0],
+        [1, -1, 0],
+      ];
+      if (look && !look.gone) solid.push([1, -look.drop, 0]);
+      for (const cube of solid) {
+        expect(sphereOverlapsCube(center, 0.4, cube)).toBe(false);
+      }
+      // Once the block falls the ball only ever moves down, never jumps there.
+      if (fellAt !== undefined && landedAt === undefined) {
+        expect(center[1]).toBeLessThanOrEqual(previousY + 1e-9);
+        expect(previousY - center[1]).toBeLessThan(0.5);
+      }
+      previousY = center[1];
+    }
+
+    expect(fellAt).toBeDefined();
+    // About as long as the block itself takes to fall one level.
+    let blockOneLevel = 0;
+    while (
+      crumbleLook(tuning.crumbleDelay + blockOneLevel, tuning.crumbleDelay)
+        .drop < 1
+    ) {
+      blockOneLevel += 0.01;
+    }
+    expect(landedAt! - fellAt!).toBeCloseTo(blockOneLevel, 1);
+  });
+
+  /** When the crumbling block at [1, 0, 0] falls, after one tap onto it. */
+  const fallTime = (start: GameState) => {
+    const { samples } = play(DEFAULTS, tapOnto, 1, start);
+    return (
+      samples.find((s) => s.arrivedPos[0] === 1)!.time + DEFAULTS.crumbleDelay
+    );
+  };
+
+  it("should stand still after the drop, and start a new roll from rest when W is held", () => {
+    const falls = fallTime(withBlockBelow());
+    const { samples } = play(
+      DEFAULTS,
+      [...tapOnto, { at: falls + 0.05, press: "forward" }],
+      falls + 2,
+      withBlockBelow(),
+    );
+
+    const landed = samples.findIndex((s) => s.arrivedPos[1] === -1);
+    expect(samples[landed].speed).toBe(0);
+    // A new roll from rest: the speed builds up from nothing, not from the drop.
+    const rolling = samples.slice(landed).find((s) => s.speed > 0)!;
+    expect(rolling.speed).toBeLessThanOrEqual(
+      DEFAULTS.acceleration * FRAME * 2,
+    );
+    // It rolls into the wall of the floor level ahead: the inner corner up onto [2, 0, 0].
+    expect(samples.at(-1)!.arrivedPos).not.toEqual([1, -1, 0]);
+  });
+
+  it("should land on the block below when the block falls while the ball is in the air above it", () => {
+    const falls = fallTime(withBlockBelow());
+    const jumpAt = falls - 0.2;
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        ...tapOnto,
+        { at: jumpAt, press: "jump" },
+        { at: jumpAt + 0.05, release: "jump" },
+      ],
+      falls + 1.5,
+      withBlockBelow(),
+    );
+
+    // Resting on a block at level 0, the centre is at 0.5 + radius.
+    const resting = 0.5 + 0.4;
+    expect(samples.find((s) => s.time >= falls)!.height).toBeGreaterThan(
+      resting + 0.05,
+    );
+    expect(samples.some((s) => s.falling)).toBe(false);
+    expect(player.arrived.ball.pos).toEqual([1, -1, 0]);
+  });
+
+  it("should start the timer of a crumbling block below when the ball lands on it", () => {
+    const start = {
+      ...withBlockBelow(),
+      crumbling: createBlockSet([
+        [1, 0, 0],
+        [1, -1, 0],
+      ]),
+    };
+    const falls = fallTime(start);
+    const { samples } = play(DEFAULTS, tapOnto, falls + 3.5, start);
+
+    const landed = samples.find((s) => s.arrivedPos[1] === -1)!;
+    const lowerFell = samples.find((s) => !s.blocks.has([1, -1, 0]))!;
+    expect(lowerFell.time - landed.time).toBeCloseTo(DEFAULTS.crumbleDelay, 1);
+    // Nothing below the lower block: this time the ball falls and the level restarts.
+    expect(lowerFell.falling).toBe(true);
+  });
+
+  it.each([2, 3, 5])(
+    "should ride the falling block %i levels down, taking as long as the block takes to fall that far, without passing through it",
+    (depth) => {
+      const below: Vec3 = [1, -depth, 0];
+      const controls = createControls(DEFAULTS);
+      const player = createPlayer(
+        withBlockBelow(below),
+        controls,
+        DEFAULTS,
+        0.4,
+      );
+      controls.press("forward", 0);
+      let fellAt: number | undefined;
+      let landedAt: number | undefined;
+      for (let frame = 1; frame * FRAME <= 5; frame++) {
+        const time = frame * FRAME;
+        if (time >= 0.05) controls.release("forward");
+        player.update(FRAME, time);
+        const view = player.view();
+        const crumbling = view.crumbling.find((c) => c.pos[0] === 1);
+        const look =
+          crumbling && crumbleLook(crumbling.elapsed, DEFAULTS.crumbleDelay);
+        if (fellAt === undefined && look && look.drop > 0)
+          fellAt = time - FRAME;
+        if (landedAt === undefined && player.arrived.ball.pos[1] === -depth) {
+          landedAt = time;
+        }
+        const solid: Vec3[] = [below, [0, 0, 0], [2, 0, 0]];
+        if (look && !look.gone) solid.push([1, -look.drop, 0]);
+        for (const cube of solid) {
+          expect(sphereOverlapsCube(view.center.toArray(), 0.4, cube)).toBe(
+            false,
+          );
+        }
+      }
+
+      expect(fellAt).toBeDefined();
+      expect(landedAt! - fellAt!).toBeCloseTo(
+        Math.sqrt((2 * depth) / DROP_ACCELERATION),
+        1,
+      );
+      expect(player.arrived.ball.pos).toEqual(below);
+    },
+  );
+
+  it("should take a key and hit spikes on a block several levels down when it lands there", () => {
+    const face: Face = { pos: [1, -3, 0], face: "+y" };
+    const withKey = play(DEFAULTS, tapOnto, 4, {
+      ...withBlockBelow([1, -3, 0]),
+      keysLeft: [face],
+    }).samples;
+    const taken = withKey.findIndex((s) => s.keysLeft === 0);
+    expect(withKey[taken].arrivedPos).toEqual([1, -3, 0]);
+    expect(withKey[taken - 1].arrivedPos).toEqual([1, 0, 0]);
+
+    const withSpikes = play(DEFAULTS, tapOnto, 5.5, {
+      ...withBlockBelow([1, -3, 0]),
+      spikes: [face],
+    }).samples;
+    expect(withSpikes.find((s) => s.hit)!.arrivedPos).toEqual([1, -3, 0]);
+    expect(withSpikes.at(-1)!.pos).toEqual([0, 0, 0]);
+  });
+
+  it("should land the ball on the block two levels down, without a restart", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      tapOnto,
+      4.5,
+      withBlockBelow([1, -2, 0]),
+    );
+
+    expect(samples.some((s) => s.falling)).toBe(false);
+    expect(player.arrived.ball.pos).toEqual([1, -2, 0]);
+  });
+
+  it("should hit spikes on the block below when it lands there, and restart", () => {
+    const start = {
+      ...withBlockBelow(),
+      spikes: [{ pos: [1, -1, 0] as Vec3, face: "+y" as const }],
+    };
+    const { samples } = play(DEFAULTS, tapOnto, 5, start);
+
+    const hitAt = samples.findIndex((s) => s.hit);
+    expect(samples[hitAt].arrivedPos).toEqual([1, -1, 0]);
+    expect(samples.at(-1)!.pos).toEqual([0, 0, 0]);
+  });
+
+  it("should take a key on the block below when it lands there, not before", () => {
+    const start = {
+      ...withBlockBelow(),
+      keysLeft: [{ pos: [1, -1, 0] as Vec3, face: "+y" as const }],
+    };
+    const { samples } = play(DEFAULTS, tapOnto, 4, start);
+
+    const taken = samples.findIndex((s) => s.keysLeft === 0);
+    expect(samples[taken].arrivedPos).toEqual([1, -1, 0]);
+    expect(samples[taken - 1].arrivedPos).toEqual([1, 0, 0]);
+  });
+
+  it("should not jump from the block below on a late Space, but from the next tile", () => {
+    // As in M7: a short delay, so the block falls while the ball rolls on from it with W held.
+    const tuning = { ...DEFAULTS, crumbleDelay: 0.03 };
+    const start: GameState = {
+      ...floor(),
+      blocks: createBlockSet([
+        [2, -1, 0],
+        ...Array.from({ length: 10 }, (_, x) => [x, 0, 0] as Vec3),
+      ]),
+      crumbling: createBlockSet([[2, 0, 0]]),
+    };
+    const passed = play(
+      tuning,
+      [{ at: 0, press: "forward" }],
+      2,
+      start,
+    ).samples.find((s) => s.arrivedPos[0] === 2)!.time;
+
+    const { player } = play(
+      tuning,
+      [
+        { at: 0, press: "forward" },
+        { at: passed + 0.05, press: "jump" },
+        { at: passed + 0.06, release: "jump" },
+        { at: passed + 0.07, release: "forward" },
+      ],
+      passed + 2,
+      start,
+    );
+
+    expect(player.arrived.ball.pos).toEqual([5, 0, 0]);
+  });
+
+  it("should not pass through any block when the block ahead falls while the ball rolls onto it", () => {
+    // Onto the crumbling block, on to [2, 0, 0], and back, so that it falls mid-roll.
+    const falls = fallTime(withBlockBelow());
+    const keys: KeyEvent[] = [
+      ...tapOnto,
+      { at: 0.7, press: "forward" },
+      { at: 0.75, release: "forward" },
+      { at: 1.4, press: "turnAround" },
+      { at: 1.45, release: "turnAround" },
+    ];
+    const rollBackAt = falls - 0.3;
+    keys.push(
+      { at: rollBackAt, press: "forward" },
+      { at: rollBackAt + 0.05, release: "forward" },
+    );
+    const tuning = DEFAULTS;
+    const controls = createControls(tuning);
+    const player = createPlayer(withBlockBelow(), controls, tuning, 0.4);
+    const pending = [...keys];
+    let dropped = false;
+    for (let frame = 1; frame * FRAME <= falls + 1.5; frame++) {
+      const time = frame * FRAME;
+      while (pending.length > 0 && pending[0].at <= time) {
+        const key = pending.shift()!;
+        if (key.press) controls.press(key.press, key.at);
+        if (key.release) controls.release(key.release);
+      }
+      player.update(FRAME, time);
+      const view = player.view();
+      const center = view.center.toArray();
+      const crumbling = view.crumbling.find((c) => c.pos[0] === 1);
+      const look =
+        crumbling && crumbleLook(crumbling.elapsed, tuning.crumbleDelay);
+      const solid: Vec3[] = [
+        [0, 0, 0],
+        [2, 0, 0],
+        [1, -1, 0],
+        [1, 0, 1],
+        [2, 0, 1],
+      ];
+      if (look && !look.gone) solid.push([1, -look.drop, 0]);
+      for (const cube of solid) {
+        expect(sphereOverlapsCube(center, 0.4, cube)).toBe(false);
+      }
+      dropped ||= look !== undefined && look.drop > 0 && view.center.x < 2;
+    }
+
+    expect(dropped).toBe(true);
+    expect(player.arrived.ball.pos).toEqual([1, -1, 0]);
+  });
+});
+
+describe("player: jumping one level lower (M7b)", () => {
+  // A row along +x with a gap at x = 5 and a block one level down at x = 6.
+  const stepDown = (): GameState => ({
+    ...floor(),
+    blocks: createBlockSet([
+      ...Array.from({ length: 5 }, (_, x) => [x, 0, 0] as Vec3),
+      [6, -1, 0],
+    ]),
+  });
+
+  it("should land one level lower after a jump from a roll", () => {
+    const { player } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.6, press: "jump" },
+        { at: 0.65, release: "jump" },
+        { at: 0.7, release: "forward" },
+      ],
+      3,
+      { ...stepDown(), ball: { pos: [2, 0, 0], up: "+y", forward: "+x" } },
+    );
+
+    expect(player.arrived.ball.pos).toEqual([6, -1, 0]);
+  });
+
+  it("should land two levels lower when the block two tiles ahead is two levels down", () => {
+    const start: GameState = {
+      ...floor(),
+      ball: { pos: [4, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([
+        ...Array.from({ length: 5 }, (_, x) => [x, 0, 0] as Vec3),
+        [6, -2, 0],
+      ]),
+    };
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        { at: 0.02, press: "jump" },
+        { at: 0.05, release: "jump" },
+        { at: 0.06, release: "forward" },
+      ],
+      2.5,
+      start,
+    );
+
+    expect(samples.some((s) => s.falling)).toBe(false);
+    expect(samples.at(-1)!.pos).toEqual([6, -2, 0]);
+  });
+});
+
+describe("player: landing several levels lower", () => {
+  // A row along +x ending at x = 4, and a shaft two tiles ahead with its floor `depth` levels
+  // down. Blocks line both sides of the shaft, so a ball that cuts a corner would touch them.
+  const shaft = (depth: number) => {
+    const positions: Vec3[] = Array.from({ length: 5 }, (_, x) => [x, 0, 0]);
+    positions.push([6, -depth, 0]);
+    for (let h = 1; h <= depth; h++) positions.push([5, -h, 0], [7, -h + 1, 0]);
+    const start: GameState = {
+      ball: { pos: [4, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet(positions),
+    };
+    return { start, positions };
+  };
+  const jumpFromStanding: KeyEvent[] = [
+    { at: 0, press: "forward" },
+    { at: 0.02, press: "jump" },
+    { at: 0.05, release: "jump" },
+    { at: 0.06, release: "forward" },
+  ];
+
+  /** The arc as usual, then straight down from its downward speed, as fast as a block falls. */
+  const expectedDuration = (depth: number) => {
+    const fromArc = (4 * DEFAULTS.jumpHeight) / DEFAULTS.jumpDuration;
+    const down =
+      (-fromArc + Math.sqrt(fromArc ** 2 + 2 * DROP_ACCELERATION * depth)) /
+      DROP_ACCELERATION;
+    return DEFAULTS.jumpDuration + down;
+  };
+
+  it.each([1, 2, 3, 5])(
+    "should take longer the deeper it lands, %i levels down, without touching the shaft",
+    (depth) => {
+      const { start, positions } = shaft(depth);
+      const { samples } = play(DEFAULTS, jumpFromStanding, 3, start);
+
+      const started = samples.find((s) => s.pos[0] === 6)!.time;
+      const landed = samples.find((s) => s.arrivedPos[0] === 6)!;
+      expect(landed.arrivedPos).toEqual([6, -depth, 0]);
+      expect(landed.time - started).toBeCloseTo(expectedDuration(depth), 1);
+      for (const sample of samples) {
+        for (const cube of positions) {
+          expect(sphereOverlapsCube([...sample.center], 0.4, cube)).toBe(false);
+        }
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "on the floor just ahead (case 4)",
+      blocks: [[5, 0, 0]],
+      lands: [5, 0, 0],
+    },
+    {
+      name: "one level down just ahead (case 22)",
+      blocks: [[5, -1, 0]],
+      lands: [5, -1, 0],
+    },
+  ] as { name: string; blocks: Vec3[]; lands: Vec3 }[])(
+    "should land $name when nothing is below two tiles ahead, without touching a block",
+    ({ blocks, lands }) => {
+      const positions: Vec3[] = [
+        ...Array.from({ length: 5 }, (_, x) => [x, 0, 0] as Vec3),
+        ...blocks,
+      ];
+      const start: GameState = {
+        ball: { pos: [4, 0, 0], up: "+y", forward: "+x" },
+        blocks: createBlockSet(positions),
+      };
+      const { player, samples } = play(DEFAULTS, jumpFromStanding, 2, start);
+
+      expect(samples.some((s) => s.falling)).toBe(false);
+      expect(player.arrived.ball.pos).toEqual(lands);
+      for (const sample of samples) {
+        for (const cube of positions) {
+          expect(sphereOverlapsCube([...sample.center], 0.4, cube)).toBe(false);
+        }
+      }
+    },
+  );
+
+  it("should take a key on a block several levels down when it lands there, not before", () => {
+    const { start } = shaft(3);
+    const { samples } = play(DEFAULTS, jumpFromStanding, 2, {
+      ...start,
+      keysLeft: [{ pos: [6, -3, 0], face: "+y" }],
+    });
+
+    const taken = samples.findIndex((s) => s.keysLeft === 0);
+    expect(samples[taken].arrivedPos).toEqual([6, -3, 0]);
+    expect(samples[taken - 1].arrivedPos).toEqual([4, 0, 0]);
+  });
+
+  it("should hit spikes on a block several levels down when it lands there, and restart", () => {
+    const { start } = shaft(3);
+    const { samples } = play(DEFAULTS, jumpFromStanding, 4, {
+      ...start,
+      spikes: [{ pos: [6, -3, 0], face: "+y" }],
+    });
+
+    const hitAt = samples.findIndex((s) => s.hit);
+    expect(samples[hitAt].arrivedPos).toEqual([6, -3, 0]);
+    expect(samples.at(-1)!.pos).toEqual([4, 0, 0]);
+  });
+
+  it("should never slow down on the way down once past the top of the arc", () => {
+    const { start } = shaft(4);
+    const { samples } = play(DEFAULTS, jumpFromStanding, 3, start);
+
+    // Up to the frame before it lands, where the last bit of the fall is cut short.
+    const landed = samples.findIndex((s) => s.arrivedPos[0] === 6);
+    const heights = samples.slice(0, landed).map((s) => s.center[1]);
+    const top = heights.indexOf(Math.max(...heights));
+    const drops = heights
+      .slice(top)
+      .map((h, i, all) => (i ? all[i - 1] - h : 0));
+    for (let i = 2; i < drops.length; i++) {
+      expect(drops[i]).toBeGreaterThanOrEqual(drops[i - 1] - 1e-9);
+    }
+  });
+});
+
+/** Whether a ball overlaps a unit cube, allowing for the two just touching. */
+function sphereOverlapsCube(
+  center: number[],
+  radius: number,
+  cube: Vec3,
+): boolean {
+  const closest = center.map((c, i) =>
+    Math.min(Math.max(c, cube[i] - 0.5), cube[i] + 0.5),
+  );
+  const distance = Math.hypot(...center.map((c, i) => c - closest[i]));
+  return distance < radius - 1e-6;
+}

@@ -49,6 +49,10 @@ export function createGame(container: HTMLElement, events: GameEvents): Game {
     container,
     {
       blocks: level.blocks.map((block) => block.pos),
+      crumbling: level.blocks
+        .filter((block) => block.type === "crumbling")
+        .map((block) => block.pos),
+      spikes: level.hazards,
       keys: level.items,
       exit: level.exit,
     },

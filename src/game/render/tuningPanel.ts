@@ -39,6 +39,9 @@ export function openTuningPanel(tuning: Tuning): () => void {
     .add(tuning, "runningJumpMax", 0.2, 2, 0.01)
     .name("Running jump, longest (s)");
 
+  const hazards = gui.addFolder("Hazards");
+  hazards.add(tuning, "crumbleDelay", 0.2, 6, 0.1).name("Crumble delay (s)");
+
   const camera = gui.addFolder("Camera");
   camera.add(tuning, "cameraDistance", 0, 10, 0.1).name("Distance behind");
   camera.add(tuning, "cameraHeight", 0, 10, 0.1).name("Height above");

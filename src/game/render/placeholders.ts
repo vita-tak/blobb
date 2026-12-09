@@ -13,10 +13,26 @@ export type ExitPlaceholder = {
   setOpen(open: boolean): void;
 };
 
+/** A crumbling block. `setCracks` spreads its cracks, from 0 (as built) to 1 (about to fall). */
+export type CrumblingPlaceholder = {
+  object: THREE.Object3D;
+  setCracks(amount: number): void;
+  dispose(): void;
+};
+
+export type BallPlaceholder = {
+  object: THREE.Object3D;
+  /** Shows that the ball has hit spikes. */
+  setHit(hit: boolean): void;
+};
+
 export type Placeholders = {
   background: THREE.Color;
   createBlock(): THREE.Object3D;
-  createBall(): THREE.Object3D;
+  createCrumblingBlock(): CrumblingPlaceholder;
+  /** Spikes standing on their face, pointing out along local +y. */
+  createSpikes(): THREE.Object3D;
+  createBall(): BallPlaceholder;
   /** A key centred on its face, floating out along local +y. `spin` turns it about that axis. */
   createKey(): { object: THREE.Object3D; spin(angle: number): void };
   createExit(): ExitPlaceholder;
@@ -32,6 +48,24 @@ export function createPlaceholders(): Placeholders {
   // Dark edges show where one tile ends and the next begins.
   const edgeGeometry = new THREE.EdgesGeometry(blockGeometry);
   const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x2a2540 });
+
+  // Warmer and darker than ordinary blocks, so a crumbling block stands out before it is touched.
+  const crumblingMaterial = new THREE.MeshStandardMaterial({
+    color: 0xc49a72,
+    roughness: 1,
+  });
+  const crackGeometry = createCrackGeometry();
+  const crackMaterial = new THREE.LineBasicMaterial({ color: 0x3b2314 });
+
+  const spikeGeometry = new THREE.ConeGeometry(0.08, 0.32, 8);
+  // Standing on the face: the cone's base at local y = 0.
+  spikeGeometry.translate(0, 0.16, 0);
+  const spikeMaterial = new THREE.MeshStandardMaterial({
+    color: 0x7a1030,
+    emissive: 0x3a0010,
+    roughness: 0.35,
+    metalness: 0.2,
+  });
 
   const keyGeometry = new THREE.OctahedronGeometry(0.16);
   // Stretched along the face's outward axis, so it reads as a gem standing on the face.
@@ -74,8 +108,43 @@ export function createPlaceholders(): Placeholders {
       block.add(edges);
       return block;
     },
+    createCrumblingBlock() {
+      const block = new THREE.Mesh(blockGeometry, crumblingMaterial);
+      const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+      edges.scale.setScalar(1.002);
+      block.add(edges);
+      // Each block cracks at its own pace, so it needs its own draw range.
+      const cracks = crackGeometry.clone();
+      const crackLines = new THREE.LineSegments(cracks, crackMaterial);
+      crackLines.scale.setScalar(1.003);
+      block.add(crackLines);
+      const segments = cracks.getAttribute("position").count / 2;
+      return {
+        object: block,
+        setCracks(amount) {
+          // Some cracks show from the start, so the block is recognised before it is touched.
+          const shown = CRACKS_AT_START + (1 - CRACKS_AT_START) * amount;
+          cracks.setDrawRange(0, Math.round(segments * shown) * 2);
+        },
+        dispose: () => cracks.dispose(),
+      };
+    },
+    createSpikes() {
+      const spikes = new THREE.Group();
+      for (const [x, z] of SPIKE_SPOTS) {
+        const spike = new THREE.Mesh(spikeGeometry, spikeMaterial);
+        spike.position.set(x, 0, z);
+        spikes.add(spike);
+      }
+      return spikes;
+    },
     createBall() {
-      return new THREE.Mesh(ballGeometry, ballMaterial);
+      const ball = new THREE.Mesh(ballGeometry, ballMaterial);
+      return {
+        object: ball,
+        // The material's colour tints the vertex colours.
+        setHit: (hit) => ballMaterial.color.set(hit ? HIT_TINT : 0xffffff),
+      };
     },
     createKey() {
       const object = new THREE.Group();
@@ -103,6 +172,11 @@ export function createPlaceholders(): Placeholders {
         blockMaterial,
         edgeGeometry,
         edgeMaterial,
+        crumblingMaterial,
+        crackGeometry,
+        crackMaterial,
+        spikeGeometry,
+        spikeMaterial,
         keyGeometry,
         keyMaterial,
         exitGeometry,
@@ -115,6 +189,80 @@ export function createPlaceholders(): Placeholders {
       }
     },
   };
+}
+
+const HIT_TINT = 0xff4040;
+const CRACKS_AT_START = 0.3;
+// Where the spikes stand on their face, as x and z from its centre.
+const SPIKE_SPOTS: [number, number][] = [
+  [0, 0],
+  [0.22, 0.22],
+  [-0.22, 0.22],
+  [0.22, -0.22],
+  [-0.22, -0.22],
+];
+
+// Zigzag cracks on every face of a unit cube, as line segments. They are ordered step by step,
+// so that drawing a growing share of them makes every crack grow at once.
+function createCrackGeometry(): THREE.BufferGeometry {
+  const CRACKS_PER_FACE = 3;
+  const STEPS = 5;
+  const STEP_LENGTH = 0.09;
+  // A fixed pseudo-random sequence, so every crumbling block looks the same.
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+
+  const steps: number[][] = Array.from({ length: STEPS }, () => []);
+  for (const normal of FACE_NORMALS) {
+    // Two axes along the face.
+    const u = new THREE.Vector3(normal.y, normal.z, normal.x);
+    const v = new THREE.Vector3().crossVectors(normal, u);
+    for (let c = 0; c < CRACKS_PER_FACE; c++) {
+      let a = (random() - 0.5) * 0.6;
+      let b = (random() - 0.5) * 0.6;
+      let angle = random() * Math.PI * 2;
+      for (let s = 0; s < STEPS; s++) {
+        angle += (random() - 0.5) * 1.6;
+        const nextA = clampToFace(a + Math.cos(angle) * STEP_LENGTH);
+        const nextB = clampToFace(b + Math.sin(angle) * STEP_LENGTH);
+        for (const [pa, pb] of [
+          [a, b],
+          [nextA, nextB],
+        ]) {
+          const point = normal
+            .clone()
+            .multiplyScalar(0.5)
+            .addScaledVector(u, pa)
+            .addScaledVector(v, pb);
+          steps[s].push(point.x, point.y, point.z);
+        }
+        a = nextA;
+        b = nextB;
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute(
+    "position",
+    new THREE.Float32BufferAttribute(steps.flat(), 3),
+  );
+  return geometry;
+}
+
+const FACE_NORMALS = [
+  new THREE.Vector3(1, 0, 0),
+  new THREE.Vector3(-1, 0, 0),
+  new THREE.Vector3(0, 1, 0),
+  new THREE.Vector3(0, -1, 0),
+  new THREE.Vector3(0, 0, 1),
+  new THREE.Vector3(0, 0, -1),
+];
+
+function clampToFace(value: number): number {
+  return Math.min(Math.max(value, -0.45), 0.45);
 }
 
 // A plain sphere would not show that it rolls or turns, so the eight octants

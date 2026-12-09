@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isCrumbling } from "@/game/core/hazards";
 import { createGameState, parseLevel } from "@/game/levels/level";
 
 const validLevel = {
@@ -45,6 +46,186 @@ describe("parseLevel", () => {
     const state = createGameState(parseLevel(validLevel, "small.json"));
 
     expect(state.keysLeft).toEqual([]);
+  });
+
+  describe("hazards", () => {
+    // A row of three blocks: the start, a middle block for hazards, and the exit.
+    const row = {
+      ...validLevel,
+      blocks: [{ pos: [0, 0, 0] }, { pos: [1, 0, 0] }, { pos: [2, 0, 0] }],
+      exit: { pos: [2, 0, 0], face: "+y" },
+    };
+
+    it("should mark a block of type crumbling as crumbling in the game state", () => {
+      const level = {
+        ...row,
+        blocks: [
+          { pos: [0, 0, 0] },
+          { pos: [1, 0, 0], type: "crumbling" },
+          { pos: [2, 0, 0] },
+        ],
+      };
+
+      const state = createGameState(parseLevel(level, "small.json"));
+
+      expect(state.blocks.has([1, 0, 0])).toBe(true);
+      expect(isCrumbling(state, [1, 0, 0])).toBe(true);
+      expect(isCrumbling(state, [2, 0, 0])).toBe(false);
+    });
+
+    it("should put the spikes into the game state", () => {
+      const level = {
+        ...row,
+        hazards: [{ type: "spikes", pos: [1, 0, 0], face: "+y" }],
+      };
+
+      const state = createGameState(parseLevel(level, "small.json"));
+
+      expect(state.spikes).toEqual([{ pos: [1, 0, 0], face: "+y" }]);
+    });
+
+    it("should give a level without hazards no spikes", () => {
+      const state = createGameState(parseLevel(row, "small.json"));
+
+      expect(state.spikes).toEqual([]);
+    });
+
+    it("should reject a hazard type that does not exist", () => {
+      const level = {
+        ...row,
+        hazards: [{ type: "lava", pos: [1, 0, 0], face: "+y" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /hazards\[0\]\.type/,
+      );
+    });
+
+    it("should reject spikes on a block that does not exist", () => {
+      const level = {
+        ...row,
+        hazards: [{ type: "spikes", pos: [5, 0, 0], face: "+y" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- hazards\[0\]\.pos: no block at \[5, 0, 0\]$/m,
+      );
+    });
+
+    it("should reject spikes whose face is covered by another block", () => {
+      const level = {
+        ...row,
+        hazards: [{ type: "spikes", pos: [1, 0, 0], face: "+x" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- hazards\[0\]\.face: the "\+x" face of \[1, 0, 0\] is covered by the block at \[2, 0, 0\]$/m,
+      );
+    });
+
+    it("should reject two spikes on the same face", () => {
+      const level = {
+        ...row,
+        hazards: [
+          { type: "spikes", pos: [1, 0, 0], face: "+y" },
+          { type: "spikes", pos: [1, 0, 0], face: "+y" },
+        ],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- hazards\[1\]: spikes are already on this face \(hazards\[0\]\)$/m,
+      );
+    });
+
+    it("should reject spikes on the start face, the exit's face or a key's face", () => {
+      const level = {
+        ...row,
+        items: [{ type: "key", pos: [1, 0, 0], face: "+y" }],
+        hazards: [
+          { type: "spikes", pos: [0, 0, 0], face: "+y" },
+          { type: "spikes", pos: [2, 0, 0], face: "+y" },
+          { type: "spikes", pos: [1, 0, 0], face: "+y" },
+        ],
+      };
+
+      const parse = () => parseLevel(level, "small.json");
+      expect(parse).toThrow(/^- hazards\[0\]: must not be on the start face$/m);
+      expect(parse).toThrow(
+        /^- hazards\[1\]: must not be on the exit's face$/m,
+      );
+      expect(parse).toThrow(/^- hazards\[2\]: must not be on a key's face$/m);
+    });
+
+    it("should accept spikes on a crumbling block", () => {
+      const level = {
+        ...row,
+        blocks: [
+          { pos: [0, 0, 0] },
+          { pos: [1, 0, 0], type: "crumbling" },
+          { pos: [2, 0, 0] },
+        ],
+        hazards: [{ type: "spikes", pos: [1, 0, 0], face: "-y" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).not.toThrow();
+    });
+
+    it("should reject a block type that does not exist", () => {
+      const level = {
+        ...row,
+        blocks: [...row.blocks, { pos: [3, 0, 0], type: "icy" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /blocks\[3\]\.type/,
+      );
+    });
+
+    it("should reject a crumbling start block", () => {
+      const level = {
+        ...row,
+        blocks: [
+          { pos: [0, 0, 0], type: "crumbling" },
+          { pos: [1, 0, 0] },
+          { pos: [2, 0, 0] },
+        ],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- start\.pos: must not be a crumbling block$/m,
+      );
+    });
+
+    it("should reject an exit on a crumbling block", () => {
+      const level = {
+        ...row,
+        blocks: [
+          { pos: [0, 0, 0] },
+          { pos: [1, 0, 0] },
+          { pos: [2, 0, 0], type: "crumbling" },
+        ],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- exit\.pos: must not be on a crumbling block$/m,
+      );
+    });
+
+    it("should reject a key on any face of a crumbling block", () => {
+      const level = {
+        ...row,
+        blocks: [
+          { pos: [0, 0, 0] },
+          { pos: [1, 0, 0], type: "crumbling" },
+          { pos: [2, 0, 0] },
+        ],
+        items: [{ type: "key", pos: [1, 0, 0], face: "-z" }],
+      };
+
+      expect(() => parseLevel(level, "small.json")).toThrow(
+        /^- items\[0\]\.pos: must not be on a crumbling block$/m,
+      );
+    });
   });
 
   describe("error message", () => {

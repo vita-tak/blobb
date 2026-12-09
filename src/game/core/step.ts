@@ -1,4 +1,4 @@
-import type { BlockSet } from "./blocks";
+import { firstBlockFrom, type BlockSet } from "./blocks";
 import { cross, move, opposite, type Direction, type Vec3 } from "./direction";
 import { sameFace, type Face } from "./items";
 
@@ -16,6 +16,10 @@ export type GameState = {
   readonly keysLeft?: readonly Face[];
   /** Opens when no keys are left. A state without one cannot be completed. */
   readonly exit?: Face;
+  /** Faces with spikes on blocks still standing. Left out when the level has none. */
+  readonly spikes?: readonly Face[];
+  /** Crumbling blocks still standing. Left out when the level has none. */
+  readonly crumbling?: BlockSet;
 };
 
 export type Command =
@@ -37,7 +41,13 @@ export type GameEvent =
   | { type: "key" }
   // The last key was collected.
   | { type: "exitOpen" }
-  | { type: "complete" };
+  | { type: "complete" }
+  // The ball came to rest on spikes: the level restarts.
+  | { type: "spikes" }
+  // A crumbling block fell (see `crumble`).
+  | { type: "crumble" }
+  // The block under the ball fell, and the ball dropped one level onto the block below it.
+  | { type: "drop" };
 
 export type RollKind = "flat" | "outerEdge" | "innerCorner";
 export type TurnKind = "left" | "right" | "around";
@@ -49,7 +59,7 @@ export type StepResult = {
 };
 
 export function step(state: GameState, command: Command): StepResult {
-  if (isComplete(state)) return { state, events: [] };
+  if (isComplete(state) || isOnSpikes(state)) return { state, events: [] };
   const { ball } = state;
   switch (command) {
     case "forward":
@@ -103,6 +113,13 @@ function jump(state: GameState): StepResult {
   if (blocks.has(cell(2, 0))) {
     return jumped(state, { ...ball, pos: cell(2, 0) }, "land");
   }
+  // With no floor two tiles ahead the ball carries on down, however deep: first below the tile
+  // two ahead, then below the tile just ahead, starting with that tile's own floor.
+  const down = opposite(ball.up);
+  const below =
+    firstBlockFrom(blocks, cell(2, -1), down) ??
+    firstBlockFrom(blocks, cell(1, 0), down);
+  if (below) return jumped(state, { ...ball, pos: below }, "land");
   return { state, events: [{ type: "fall" }] };
 }
 
@@ -125,9 +142,11 @@ function jumped(state: GameState, ball: Ball, kind: JumpKind): StepResult {
   return arrive({ ...state, ball }, [{ type: "jump", kind }]);
 }
 
+/** Moves `count` steps along `direction`, or backwards along it when `count` is negative. */
 function moveTimes(pos: Vec3, direction: Direction, count: number): Vec3 {
+  const step = count < 0 ? opposite(direction) : direction;
   let result = pos;
-  for (let i = 0; i < count; i++) result = move(result, direction);
+  for (let i = 0; i < Math.abs(count); i++) result = move(result, step);
   return result;
 }
 
@@ -161,8 +180,8 @@ function roll(state: GameState, ball: Ball, kind: RollKind): StepResult {
   return arrive({ ...state, ball }, [{ type: "roll", kind }]);
 }
 
-// The ball has come to rest on a face: whatever sits there takes effect.
-function arrive(state: GameState, events: GameEvent[]): StepResult {
+/** The ball has come to rest on a face: whatever sits there takes effect. */
+export function arrive(state: GameState, events: GameEvent[]): StepResult {
   const here: Face = { pos: state.ball.pos, face: state.ball.up };
   const keysLeft = state.keysLeft?.filter((key) => !sameFace(key, here));
   if (keysLeft && keysLeft.length < (state.keysLeft?.length ?? 0)) {
@@ -173,7 +192,16 @@ function arrive(state: GameState, events: GameEvent[]): StepResult {
     }
   }
   if (isComplete(state)) events = [...events, { type: "complete" }];
+  if (isOnSpikes(state)) events = [...events, { type: "spikes" }];
   return { state, events };
+}
+
+/** Whether the ball rests on a face with spikes. */
+export function isOnSpikes({ spikes, ball }: GameState): boolean {
+  return (
+    spikes?.some((face) => sameFace(face, { pos: ball.pos, face: ball.up })) ??
+    false
+  );
 }
 
 /** The exit opens once every key is collected, so a level without keys has it open from the start. */
