@@ -43,7 +43,10 @@ export type MoveSource = {
   isForwardHeld(time: number): boolean;
   /** Called when the ball starts rolling from rest, so the view glides back. */
   stopLooking(): void;
-  /** Called when the level restarts, so nothing pressed before it carries over. */
+  /**
+   * Called when the level restarts or the game resumes after a pause, so nothing pressed
+   * before it carries over.
+   */
   reset(): void;
 };
 
@@ -121,7 +124,7 @@ type CrumbleTimer = {
 export type CrumblingView = { pos: Vec3; away: Direction; elapsed: number };
 
 /** The ball as it is seen right now, without what the view adds about the level. */
-type Seen = Omit<View, "restarted" | "crumbling">;
+type Seen = Omit<View, "restarted" | "crumbling" | "paused">;
 
 /** What to draw this frame. */
 export type View = {
@@ -136,6 +139,8 @@ export type View = {
   crumbling: CrumblingView[];
   /** The level has just restarted, so the camera should jump to the start view. */
   restarted: boolean;
+  /** The game is paused, so nothing moves, the camera included. */
+  paused: boolean;
 };
 
 export type Player = {
@@ -147,6 +152,17 @@ export type Player = {
    */
   readonly arrived: GameState;
   readonly speed: number;
+  readonly paused: boolean;
+  /** Stops everything, the crumbling timers included, until `resume`. */
+  pause(): void;
+  /** Carries on where the pause stopped, with nothing pressed before or during it. */
+  resume(): void;
+  /** Back to the start at once, also during a fall or a pause, which it does not end. */
+  restart(): void;
+  /**
+   * Moves the game on by `dt` seconds. `time` is the game's own clock, which must stand still
+   * while paused. While paused, nothing happens.
+   */
   update(dt: number, time: number): void;
   view(): View;
 };
@@ -164,6 +180,7 @@ export function createPlayer(
   // How the ball was turned when the current move started.
   let orientation = new THREE.Quaternion();
   let restarted = false;
+  let paused = false;
   let timers: CrumbleTimer[] = [];
 
   // The ball has come to rest on a face. Reaching a crumbling block starts its timer, once.
@@ -431,7 +448,8 @@ export function createPlayer(
     state = result.state;
   }
 
-  // Falling is always a failure: back to the start, with nothing pressed carried over.
+  // Back to the start, with nothing pressed carried over: after a fall or spikes, or when
+  // the player asks for it.
   function restart() {
     state = initial;
     arrived = initial;
@@ -532,7 +550,21 @@ export function createPlayer(
       if (move?.kind === "jump" || move?.kind === "fall") return move.speed;
       return 0;
     },
+    get paused() {
+      return paused;
+    },
+    pause() {
+      paused = true;
+    },
+    resume() {
+      paused = false;
+      // As after a restart: keys pressed before or during the pause count only once they
+      // are pressed again.
+      source.reset();
+    },
+    restart,
     update(dt, time) {
+      if (paused) return;
       updateTimers(dt);
       if (!move && !isComplete(state)) startNext(time);
       if (move?.kind === "roll") {
@@ -593,6 +625,7 @@ export function createPlayer(
           elapsed,
         })),
         restarted: justRestarted,
+        paused,
       };
     },
   };

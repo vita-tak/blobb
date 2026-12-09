@@ -26,9 +26,9 @@ export type Controls = {
   /** Called when the ball starts rolling: the view glides back until an arrow is pressed again. */
   stopLooking(): void;
   /**
-   * Called when the level restarts, so nothing pressed before or during a fall carries over.
-   * A W held through the restart only counts once it is released and pressed again, since
-   * the browser's repeated presses are ignored.
+   * Called when the level restarts or the game resumes after a pause, so nothing pressed
+   * before carries over. A W held through it only counts once it is released and pressed
+   * again, since the browser's repeated presses are ignored.
    */
   reset(): void;
 };

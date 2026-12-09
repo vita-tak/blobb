@@ -38,9 +38,20 @@ function floor() {
   };
 }
 
-type KeyEvent = { at: number; press?: Command; release?: Command };
+type KeyEvent = {
+  at: number;
+  press?: Command;
+  release?: Command;
+  pause?: true;
+  resume?: true;
+  restart?: true;
+};
 
-/** Plays `seconds` of frames, pressing and releasing keys at the given times. */
+/**
+ * Plays `seconds` of frames, pressing and releasing keys at the given times. Like the game,
+ * it runs the player on a clock that stands still while paused; while paused it passes the
+ * test's own time, which keeps going, to show that the player ignores it.
+ */
 function play(
   tuning: PlayerTuning,
   keys: KeyEvent[],
@@ -60,30 +71,41 @@ function play(
     keysLeft: number;
     hit: boolean;
     falling: boolean;
+    paused: boolean;
+    restarted: boolean;
     arrivedPos: Vec3;
     /** The blocks as the rules see them, without any crumbling block that has fallen. */
     blocks: BlockSet;
   }[] = [];
   const pending = [...keys];
+  let pausedFrames = 0;
 
   for (let frame = 1; frame * FRAME <= seconds; frame++) {
     const time = frame * FRAME;
     while (pending.length > 0 && pending[0].at <= time) {
       const key = pending.shift()!;
-      if (key.press) controls.press(key.press, key.at);
+      if (key.pause) player.pause();
+      if (key.resume) player.resume();
+      if (key.restart) player.restart();
+      if (key.press) controls.press(key.press, key.at - pausedFrames * FRAME);
       if (key.release) controls.release(key.release);
     }
-    player.update(FRAME, time);
+    if (player.paused) pausedFrames++;
+    const gameTime = (frame - pausedFrames) * FRAME;
+    player.update(FRAME, player.paused ? time : gameTime);
+    const view = player.view();
     samples.push({
       time,
       speed: player.speed,
       pos: player.state.ball.pos,
-      height: player.view().center.y,
-      center: player.view().center.toArray(),
+      height: view.center.y,
+      center: view.center.toArray(),
       up: player.state.ball.up,
       keysLeft: player.arrived.keysLeft?.length ?? 0,
-      hit: player.view().hit,
-      falling: player.view().falling,
+      hit: view.hit,
+      falling: view.falling,
+      paused: view.paused,
+      restarted: view.restarted,
       arrivedPos: player.arrived.ball.pos,
       blocks: player.state.blocks,
     });
@@ -1918,3 +1940,260 @@ function sphereOverlapsCube(
   const distance = Math.hypot(...center.map((c, i) => c - closest[i]));
   return distance < radius - 1e-6;
 }
+
+describe("player: pause", () => {
+  // A tap rolls the ball one tile in about half a second.
+  const tap: KeyEvent[] = [
+    { at: 0, press: "forward" },
+    { at: 0.05, release: "forward" },
+  ];
+  const PAUSED_FRAMES = 120;
+  const pauseForTwoSeconds = (at: number): KeyEvent[] => [
+    { at, pause: true },
+    { at: at + PAUSED_FRAMES * FRAME, resume: true },
+  ];
+
+  /** Plays `keys` without a pause and with a two second pause at `pauseAt`. */
+  function withAndWithoutPause(
+    keys: KeyEvent[],
+    pauseAt: number,
+    seconds: number,
+    start?: GameState,
+  ) {
+    const { samples: unpaused } = play(DEFAULTS, keys, seconds, start);
+    const { player, samples } = play(
+      DEFAULTS,
+      [...keys, ...pauseForTwoSeconds(pauseAt)].sort((a, b) => a.at - b.at),
+      seconds + PAUSED_FRAMES * FRAME,
+      start,
+    );
+    return { player, samples, unpaused };
+  }
+
+  /**
+   * The ball stands still where it was on the frame before the pause, the whole time, and
+   * afterwards moves exactly as it did without the pause, only later.
+   */
+  function expectFrozenThenTheSame(
+    samples: ReturnType<typeof play>["samples"],
+    unpaused: ReturnType<typeof play>["samples"],
+  ) {
+    const paused = samples.filter((s) => s.paused);
+    expect(paused).toHaveLength(PAUSED_FRAMES);
+    const before = samples.findIndex((s) => s.paused) - 1;
+    expect(before).toBeGreaterThan(0);
+    for (const s of paused) {
+      expect(s.center).toEqual(samples[before].center);
+      expect(s.falling).toBe(samples[before].falling);
+      expect(s.hit).toBe(samples[before].hit);
+    }
+    for (let i = before + PAUSED_FRAMES + 1; i < samples.length; i++) {
+      const { center, falling, hit, pos } = unpaused[i - PAUSED_FRAMES];
+      expect(samples[i]).toMatchObject({ center, falling, hit, pos });
+    }
+    return samples[before];
+  }
+
+  it("should not move the ball while paused, however much time passes, and carry on from the same spot after resuming", () => {
+    const { player, samples, unpaused } = withAndWithoutPause(tap, 0.21, 1);
+
+    const before = expectFrozenThenTheSame(samples, unpaused);
+    expect(before.speed).toBeGreaterThan(0);
+    expect(player.state.ball.pos).toEqual([1, 0, 0]);
+    expect(player.speed).toBe(0);
+  });
+
+  it("should not count down a crumbling block's timer while paused", () => {
+    // The ball rolls onto the crumbling block, and the pause comes while it counts down.
+    const start: GameState = {
+      ...floor(),
+      crumbling: createBlockSet([[1, 0, 0]]),
+    };
+    const fallen = (s: { blocks: BlockSet }) => !s.blocks.has([1, 0, 0]);
+    const { samples, unpaused } = withAndWithoutPause(tap, 1.01, 4, start);
+
+    // Two seconds of pause is as long as the whole crumble delay, yet it falls exactly the
+    // length of the pause later than without it.
+    expect(samples.filter((s) => s.paused).every((s) => !fallen(s))).toBe(true);
+    expect(samples.findIndex(fallen)).toBe(
+      unpaused.findIndex(fallen) + PAUSED_FRAMES,
+    );
+  });
+
+  it("should freeze a fall where it is, and restart only once the rest of the fall time has passed after resuming", () => {
+    // W and Space together from the only block: a jump forward into nothing.
+    const alone: GameState = {
+      ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([[0, 0, 0]]),
+    };
+    const jumpOff: KeyEvent[] = [
+      { at: 0, press: "forward" },
+      { at: 0.02, press: "jump" },
+      { at: 0.05, release: "forward" },
+      { at: 0.07, release: "jump" },
+    ];
+    const { samples, unpaused } = withAndWithoutPause(jumpOff, 0.61, 2, alone);
+
+    expect(expectFrozenThenTheSame(samples, unpaused).falling).toBe(true);
+    const lastFalling = (list: typeof samples) =>
+      list.findLastIndex((s) => s.falling);
+    expect(lastFalling(samples)).toBe(lastFalling(unpaused) + PAUSED_FRAMES);
+  });
+
+  it("should freeze the wait on spikes the same way", () => {
+    const start: GameState = {
+      ...floor(),
+      spikes: [{ pos: [1, 0, 0], face: "+y" }],
+    };
+    const { samples, unpaused } = withAndWithoutPause(tap, 0.81, 2, start);
+
+    expect(expectFrozenThenTheSame(samples, unpaused).hit).toBe(true);
+    const lastHit = (list: typeof samples) => list.findLastIndex((s) => s.hit);
+    expect(lastHit(samples)).toBe(lastHit(unpaused) + PAUSED_FRAMES);
+  });
+
+  it("should freeze a jump in mid-air and land after the rest of its time", () => {
+    // Space standing still: a jump straight up, half a second long.
+    const jumpUp: KeyEvent[] = [
+      { at: 0, press: "jump" },
+      { at: 0.05, release: "jump" },
+    ];
+    const { samples, unpaused } = withAndWithoutPause(jumpUp, 0.21, 1);
+
+    expect(expectFrozenThenTheSame(samples, unpaused).height).toBeGreaterThan(
+      samples.at(-1)!.height,
+    );
+  });
+
+  it("should freeze a drop with a crumbling block in mid-air", () => {
+    // The crumbling block falls under the ball and lands it on the block below.
+    const start: GameState = {
+      ...floor(),
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, -1, 0],
+      ]),
+      crumbling: createBlockSet([[1, 0, 0]]),
+    };
+    const { samples: once } = play(DEFAULTS, tap, 4, start);
+    const fell = once.find((s) => !s.blocks.has([1, 0, 0]))!;
+    const { samples, unpaused } = withAndWithoutPause(
+      tap,
+      fell.time + 5 * FRAME,
+      4,
+      start,
+    );
+
+    const before = expectFrozenThenTheSame(samples, unpaused);
+    // Part of the way down.
+    expect(before.height).toBeLessThan(once[0].height);
+    expect(before.height).toBeGreaterThan(samples.at(-1)!.height);
+    expect(samples.at(-1)!.pos).toEqual([1, -1, 0]);
+  });
+
+  it("should not count a W held through a pause until it is pressed again", () => {
+    const { samples } = play(
+      DEFAULTS,
+      [
+        { at: 0, press: "forward" },
+        // Held through the pause, rolling at full speed when it comes.
+        ...pauseForTwoSeconds(0.61),
+        { at: 4.5, release: "forward" },
+        { at: 4.7, press: "forward" },
+        { at: 4.75, release: "forward" },
+      ],
+      5.5,
+    );
+
+    // It brakes and stops after the pause, and stays put although W is still down.
+    const afterPause = samples.filter((s) => s.time > 3.6 && s.time < 4.7);
+    expect(afterPause.every((s) => s.speed === 0)).toBe(true);
+    const stoppedAt = afterPause[0].pos[0];
+    expect(afterPause.every((s) => s.pos[0] === stoppedAt)).toBe(true);
+    // Pressed again: it rolls one more tile.
+    expect(samples.at(-1)!.pos[0]).toBe(stoppedAt + 1);
+  });
+
+  it("should ignore moves pressed while paused", () => {
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        { at: 0.11, pause: true },
+        { at: 0.5, press: "turnRight" },
+        { at: 0.55, release: "turnRight" },
+        { at: 1, press: "jump" },
+        { at: 1.05, release: "jump" },
+        { at: 1.5, press: "forward" },
+        { at: 1.55, release: "forward" },
+        { at: 2.11, resume: true },
+      ],
+      4,
+    );
+
+    // Where it started, facing the same way, and it never moved.
+    expect(player.state.ball).toEqual(floor().ball);
+    expect(new Set(samples.map((s) => s.center.join())).size).toBe(1);
+  });
+
+  it("should forget a move queued before the pause", () => {
+    // Space during the roll is queued for the middle of the next tile; the pause comes
+    // before the ball gets there.
+    const { player, samples } = play(
+      DEFAULTS,
+      [
+        ...tap,
+        { at: 0.15, press: "jump" },
+        { at: 0.2, release: "jump" },
+        ...pauseForTwoSeconds(0.21),
+      ],
+      4,
+    );
+
+    // It stops on the next tile without jumping.
+    expect(player.state.ball.pos).toEqual([1, 0, 0]);
+    expect(Math.max(...samples.map((s) => s.height))).toBe(samples[0].height);
+  });
+
+  it("should restart at once when restarted, also during a fall, with keys and crumbling blocks back", () => {
+    // A key on a crumbling block: the ball takes it, and falls when the block falls.
+    const start: GameState = {
+      ball: { pos: [0, 0, 0], up: "+y", forward: "+x" },
+      blocks: createBlockSet([
+        [0, 0, 0],
+        [1, 0, 0],
+      ]),
+      crumbling: createBlockSet([[1, 0, 0]]),
+      keysLeft: [{ pos: [1, 0, 0], face: "+y" }],
+    };
+    const { samples } = play(
+      DEFAULTS,
+      [
+        ...tap,
+        { at: 2.8, pause: true },
+        { at: 3, restart: true },
+        { at: 3.05, resume: true },
+      ],
+      3.5,
+      start,
+    );
+
+    const restartedAt = samples.findIndex((s) => s.restarted);
+    const before = samples[restartedAt - 1];
+    expect(before).toMatchObject({ falling: true, keysLeft: 0 });
+    expect(before.blocks.has([1, 0, 0])).toBe(false);
+    // At once, while still paused, not one fall duration after the fall started.
+    const restarted = samples[restartedAt];
+    expect(restarted.time).toBeCloseTo(3, 1);
+    expect(restarted).toMatchObject({
+      paused: true,
+      falling: false,
+      keysLeft: 1,
+      pos: [0, 0, 0],
+    });
+    expect(restarted.blocks.has([1, 0, 0])).toBe(true);
+    // The crumbling timer is gone with the rest: the block stands after the resume.
+    expect(samples.at(-1)!.blocks.has([1, 0, 0])).toBe(true);
+    expect(samples.filter((s) => s.restarted)).toHaveLength(1);
+  });
+});

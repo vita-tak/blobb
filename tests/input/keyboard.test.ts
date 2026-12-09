@@ -58,6 +58,7 @@ describe("listenToKeyboard", () => {
       releaseAll: () => received.push("releaseAll"),
       pressLook: (key: string) => received.push(`look ${key}`),
       releaseLook: (key: string) => received.push(`stop looking ${key}`),
+      togglePause: () => received.push("togglePause"),
     };
     return { received, handlers };
   }
@@ -158,5 +159,38 @@ describe("listenToKeyboard", () => {
     target.dispatchEvent(space);
 
     expect(space.defaultPrevented).toBe(true);
+  });
+
+  it("should report Esc as a pause toggle, ignoring repeats and Esc with a modifier", () => {
+    const target = new EventTarget();
+    const { received, handlers } = record();
+
+    listenToKeyboard(target, handlers);
+    dispatch(target, "keydown", "Escape");
+    target.dispatchEvent(
+      Object.assign(new Event("keydown"), key("Escape", { repeat: true })),
+    );
+    target.dispatchEvent(
+      Object.assign(new Event("keydown"), key("Escape", { ctrlKey: true })),
+    );
+    dispatch(target, "keyup", "Escape");
+    dispatch(target, "keydown", "Escape");
+
+    expect(received).toEqual(["togglePause", "togglePause"]);
+  });
+
+  it("should ignore Esc typed into the tuning panel", () => {
+    class PanelElement extends EventTarget {
+      closest(selectors: string) {
+        return selectors.split(", ").includes(".lil-gui") ? this : null;
+      }
+    }
+    const element = new PanelElement();
+    const { received, handlers } = record();
+
+    listenToKeyboard(element, handlers);
+    dispatch(element, "keydown", "Escape");
+
+    expect(received).toEqual([]);
   });
 });

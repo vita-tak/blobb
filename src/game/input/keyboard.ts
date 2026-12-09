@@ -27,8 +27,12 @@ export function commandFor(event: KeyInput): Command | undefined {
   // has been down, so the browser's repeated presses would only add extra moves.
   if (event.repeat) return undefined;
   // Leave browser shortcuts such as Ctrl+W alone.
-  if (event.ctrlKey || event.altKey || event.metaKey) return undefined;
+  if (hasModifier(event)) return undefined;
   return COMMANDS[event.code];
+}
+
+function hasModifier(event: KeyInput): boolean {
+  return event.ctrlKey || event.altKey || event.metaKey;
 }
 
 // Keys typed into the tuning panel or a text field must not move the ball.
@@ -49,6 +53,8 @@ export type KeyHandlers = {
   releaseAll(): void;
   pressLook(key: LookKey): void;
   releaseLook(key: LookKey): void;
+  /** Esc: pauses the game, or resumes it. */
+  togglePause(): void;
 };
 
 /** Reports presses and releases of game keys. Returns a function that stops listening. */
@@ -65,6 +71,10 @@ export function listenToKeyboard(
       event.preventDefault();
       // A repeat from a held arrow must not start looking again after a move stopped it.
       if (!keyEvent.repeat) handlers.pressLook(lookKey);
+      return;
+    }
+    if (keyEvent.code === "Escape") {
+      if (!keyEvent.repeat && !hasModifier(keyEvent)) handlers.togglePause();
       return;
     }
     // Space would otherwise scroll the page.

@@ -19,6 +19,8 @@ import type { Tuning } from "./tuning";
  * the keys and exit as the ball has reached them so far.
  */
 export type Frame = View & {
+  /** The game's clock in seconds. It stands still while paused, and so does all motion. */
+  time: number;
   look: Look;
   blocks: BlockSet;
   keysLeft: readonly Face[];
@@ -39,20 +41,26 @@ export type Renderer = {
   dispose(): void;
 };
 
-// A long pause, such as a hidden tab, is played as one short frame instead of a jump.
+// A long gap between frames, such as a hidden tab, is played as one short frame instead of a
+// jump.
 const MAX_FRAME_SECONDS = 0.1;
 // Radians per second; slow, so the keys catch the eye without distracting.
 const KEY_SPIN_SPEED = 1.2;
 
+/** Seconds since the last frame, capped, and none on the first frame. */
+export function frameSeconds(time: number, lastTime: number | undefined) {
+  return Math.min(time - (lastTime ?? time), MAX_FRAME_SECONDS);
+}
+
 /**
  * Draws the level into `container` every frame. `nextFrame` moves the game on by `dt`
- * seconds and says where the ball is; the camera follows it smoothly.
+ * seconds, unless it is paused, and says where the ball is; the camera follows it smoothly.
  */
 export function createRenderer(
   container: HTMLElement,
   scenery: Scenery,
   tuning: Tuning,
-  nextFrame: (dt: number, time: number) => Frame,
+  nextFrame: (dt: number) => Frame,
 ): Renderer {
   const placeholders = createPlaceholders();
   const scene = new THREE.Scene();
@@ -131,18 +139,19 @@ export function createRenderer(
 
   renderer.setAnimationLoop((timestamp: number) => {
     const time = timestamp / 1000;
-    const dt = Math.min(time - (lastTime ?? time), MAX_FRAME_SECONDS);
-
-    const frame = nextFrame(dt, time);
+    const elapsed = frameSeconds(time, lastTime);
+    const frame = nextFrame(elapsed);
+    // The scene is still drawn while paused, but the camera stands still too.
+    const dt = frame.paused ? 0 : elapsed;
     ball.object.position.copy(frame.center);
     ball.object.quaternion.copy(frame.orientation);
     ball.setHit(frame.hit);
-    showCrumbling(frame.crumbling, time);
+    showCrumbling(frame.crumbling, frame.time);
     for (const key of keys) {
       key.object.visible = frame.keysLeft.some((left) =>
         sameFace(left, key.face),
       );
-      key.spin(time * KEY_SPIN_SPEED);
+      key.spin(frame.time * KEY_SPIN_SPEED);
     }
     exit.setOpen(frame.exitOpen);
 

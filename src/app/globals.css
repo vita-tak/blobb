@@ -1,1 +1,11 @@
 @import "tailwindcss";
+
+@theme {
+  --animate-key-taken: key-taken 0.45s ease-out;
+
+  @keyframes key-taken {
+    40% {
+      transform: scale(1.4);
+    }
+  }
+}

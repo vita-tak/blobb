@@ -46,10 +46,28 @@ const levelWithout = (removed: Vec3[]): Level => ({
   ),
 });
 
-/** A key in the checklist. "wait" is three seconds without touching anything. */
-type Key = "W" | "A" | "D" | "S" | "Space" | "W+Space" | "wait";
+/**
+ * A key in the checklist. "wait" is three seconds without touching anything. "Restart" is
+ * the Restart level button in the pause menu, and "hold W" keeps W down until "let go of W".
+ */
+type Key =
+  | "W"
+  | "A"
+  | "D"
+  | "S"
+  | "Space"
+  | "W+Space"
+  | "wait"
+  | "Esc"
+  | "Restart"
+  | "hold W"
+  | "let go of W";
+type MoveKey = Exclude<
+  Key,
+  "wait" | "Esc" | "Restart" | "hold W" | "let go of W"
+>;
 
-const COMMANDS: Record<Exclude<Key, "wait">, Command> = {
+const COMMANDS: Record<MoveKey, Command> = {
   W: "forward",
   A: "turnLeft",
   D: "turnRight",
@@ -167,6 +185,13 @@ function playInCore(keys: Key[], from: Level = level) {
       reached = [];
       continue;
     }
+    if (key === "Restart") {
+      state = createGameState(from);
+      reached = [];
+      continue;
+    }
+    // Pausing means nothing to the rules, and holding W is played in the player only.
+    if (key === "Esc" || key === "hold W" || key === "let go of W") continue;
     record(step(state, COMMANDS[key]));
     const { pos } = state.ball;
     if (isCrumbling(state, pos) && !reached.some((p) => samePos(p, pos))) {
@@ -183,10 +208,16 @@ const FRAME = 1 / 60;
 
 type Player = ReturnType<typeof createPlayer>;
 type Controls = ReturnType<typeof createControls>;
-/** Called after every frame, for keys a person presses when they see something happen. */
+/**
+ * Called after every frame, for keys a person presses when they see something happen.
+ * `time` is the game's clock, which stands still while paused.
+ */
 type React = (time: number, player: Player, controls: Controls) => void;
 
-/** The player, pressing and releasing the keys as a person would. */
+/**
+ * The player, pressing and releasing the keys as a person would. Like the game, it runs
+ * the player on a clock that stands still while paused, and stamps key presses with it.
+ */
 function playInPlayer(keys: Key[], from: Level = level, react?: React) {
   const tuning = { ...DEFAULT_TUNING };
   const controls = createControls(tuning);
@@ -199,6 +230,9 @@ function playInPlayer(keys: Key[], from: Level = level, react?: React) {
 
   type Action = { at: number; run: () => void };
   const actions: Action[] = [];
+  let pausedFrames = 0;
+  // A press at `at` on the test's clock, on the game's clock.
+  const stamp = (at: number) => at - pausedFrames * FRAME;
   let t = 0.5;
   for (const key of keys) {
     if (key === "wait") {
@@ -206,17 +240,35 @@ function playInPlayer(keys: Key[], from: Level = level, react?: React) {
       continue;
     }
     const at = t;
-    if (key === "W+Space") {
-      actions.push({ at, run: () => controls.press("forward", at) });
+    if (key === "Esc") {
+      actions.push({
+        at,
+        run: () => (player.paused ? player.resume() : player.pause()),
+      });
+    } else if (key === "Restart") {
+      // As the button does: back to the start at once, and the game resumes.
+      actions.push({
+        at,
+        run: () => {
+          player.restart();
+          player.resume();
+        },
+      });
+    } else if (key === "hold W") {
+      actions.push({ at, run: () => controls.press("forward", stamp(at)) });
+    } else if (key === "let go of W") {
+      actions.push({ at, run: () => controls.release("forward") });
+    } else if (key === "W+Space") {
+      actions.push({ at, run: () => controls.press("forward", stamp(at)) });
       actions.push({
         at: at + 0.02,
-        run: () => controls.press("jump", at + 0.02),
+        run: () => controls.press("jump", stamp(at + 0.02)),
       });
       actions.push({ at: at + 0.06, run: () => controls.release("forward") });
       actions.push({ at: at + 0.06, run: () => controls.release("jump") });
     } else {
       const command = COMMANDS[key] === "jumpUp" ? "jump" : COMMANDS[key];
-      actions.push({ at, run: () => controls.press(command, at) });
+      actions.push({ at, run: () => controls.press(command, stamp(at)) });
       actions.push({ at: at + 0.05, run: () => controls.release(command) });
     }
     t += KEY_GAP;
@@ -229,8 +281,10 @@ function playInPlayer(keys: Key[], from: Level = level, react?: React) {
   for (let frame = 1; frame * FRAME <= end; frame++) {
     const time = frame * FRAME;
     while (actions.length > 0 && actions[0].at <= time) actions.shift()!.run();
-    player.update(FRAME, time);
-    react?.(time, player, controls);
+    if (player.paused) pausedFrames++;
+    const gameTime = (frame - pausedFrames) * FRAME;
+    player.update(FRAME, gameTime);
+    react?.(gameTime, player, controls);
     const view = player.view();
     hit ||= view.hit;
     fell ||= view.falling;
@@ -514,5 +568,156 @@ describe("the M7b checklist routes for landing deep down", () => {
     expect(player.fell).toBe(false);
     expect(player.blocks.has([-1, 0, 5])).toBe(false);
     expect(player.ball).toEqual(deep);
+  });
+});
+
+// The M8 checklist: pausing in the middle of things on the test level.
+const FALL_OFF_THE_FAR_END =
+  OLD_ROUTES["M5: jump over the gap and fall off the far end"];
+const M8_ROUTES = {
+  "pause on the crumbling floor": [
+    ...TO_CRUMBLING_LANE,
+    "W",
+    "Esc",
+    "wait",
+    "Esc",
+    "wait",
+  ],
+  // Esc comes 0.8 s after the jump off the end, while the ball is still falling.
+  "pause during a fall": [...FALL_OFF_THE_FAR_END, "Esc", "wait", "Esc"],
+  "restart from the pause menu during a fall": [
+    ...FALL_OFF_THE_FAR_END,
+    "Esc",
+    "Restart",
+  ],
+  // W is held from the start until after the pause, while the ball rolls towards the wall.
+  "hold W through a pause": [
+    "hold W",
+    "Esc",
+    "wait",
+    "Esc",
+    "wait",
+    "let go of W",
+    "W",
+  ],
+} satisfies Record<string, Key[]>;
+
+/** Plays a route in the player and records every frame of it. */
+function framesOf(keys: Key[]) {
+  const frames: {
+    /** The test's own clock, which keeps going while paused. */
+    realTime: number;
+    gameTime: number;
+    paused: boolean;
+    falling: boolean;
+    restarted: boolean;
+    center: Vec3;
+    speed: number;
+    arrived: Ball;
+    blocks: BlockSet;
+  }[] = [];
+  const result = playInPlayer(keys, level, (gameTime, player) => {
+    const view = player.view();
+    frames.push({
+      realTime: (frames.length + 1) * FRAME,
+      gameTime,
+      paused: view.paused,
+      falling: view.falling,
+      restarted: view.restarted,
+      center: view.center.toArray(),
+      speed: player.speed,
+      arrived: player.arrived.ball,
+      blocks: player.state.blocks,
+    });
+  });
+  const paused = frames.filter((f) => f.paused);
+  return { result, frames, paused };
+}
+
+describe("the M8 checklist routes on the test level", () => {
+  it("should not let the crumbling floor fall while paused, only the rest of its time after", () => {
+    const keys = M8_ROUTES["pause on the crumbling floor"];
+    const crumblingFloor: Vec3 = [3, 0, -2];
+
+    expect(playInCore(keys).events.slice(-2)).toEqual(["crumble", "fall"]);
+    const { result, frames, paused } = framesOf(keys);
+    expect(paused.length * FRAME).toBeCloseTo(WAIT + KEY_GAP, 1);
+    expect(paused.every((f) => f.blocks.has(crumblingFloor))).toBe(true);
+    // The crumble delay counts game time only: from the ball arriving to the block falling.
+    const arrived = frames.find((f) => samePos(f.arrived.pos, crumblingFloor))!;
+    const fell = frames.find((f) => !f.blocks.has(crumblingFloor))!;
+    expect(arrived.gameTime).toBeLessThan(paused[0].gameTime);
+    expect(fell.realTime).toBeGreaterThan(paused.at(-1)!.realTime);
+    expect(fell.gameTime - arrived.gameTime).toBeCloseTo(
+      DEFAULT_TUNING.crumbleDelay,
+      1,
+    );
+    expect(result.fell).toBe(true);
+    expect(result.ball).toEqual(START);
+  });
+
+  it("should freeze a fall while paused and restart after the rest of it", () => {
+    const { result, frames, paused } = framesOf(
+      M8_ROUTES["pause during a fall"],
+    );
+
+    expect(paused.length).toBeGreaterThan(WAIT / FRAME);
+    expect(paused.every((f) => f.falling && !f.restarted)).toBe(true);
+    expect(paused.every((f) => samePos(f.center, paused[0].center))).toBe(true);
+    // The whole fall, from the jump to the restart, takes one fall duration of game time.
+    const fallStart = frames.find((f) => f.falling)!;
+    const restart = frames.find((f) => f.restarted)!;
+    expect(restart.realTime).toBeGreaterThan(paused.at(-1)!.realTime);
+    expect(restart.gameTime - fallStart.gameTime).toBeCloseTo(
+      DEFAULT_TUNING.fallDuration,
+      1,
+    );
+    expect(result.ball).toEqual(START);
+  });
+
+  it("should restart at once from the pause menu during a fall, with every key back", () => {
+    const keys = M8_ROUTES["restart from the pause menu during a fall"];
+
+    expect(playInCore(keys).state.ball).toEqual(START);
+    const { result, frames, paused } = framesOf(keys);
+    const restart = frames.findIndex((f) => f.restarted);
+    // On the first frame after the pause, before the fall would have ended.
+    expect(frames[restart - 1]).toBe(paused.at(-1));
+    const fallStart = frames.find((f) => f.falling)!;
+    expect(frames[restart].gameTime - fallStart.gameTime).toBeLessThan(
+      DEFAULT_TUNING.fallDuration,
+    );
+    expect(frames.filter((f) => f.restarted)).toHaveLength(1);
+    expect(result.ball).toEqual(START);
+    expect(result.keysLeft).toHaveLength(level.items.length);
+  });
+
+  it("should stop the ball after a pause while W is still held, and roll on when W is pressed again", () => {
+    const { result, frames, paused } = framesOf(
+      M8_ROUTES["hold W through a pause"],
+    );
+
+    expect(paused[0].speed).toBeGreaterThan(0);
+    // From the resume (5.1 s) until W is let go (8.9 s) it brakes, stops and stays put.
+    // At full speed the tile after the one it was heading for is already decided, so it
+    // stops there.
+    const stillHeld = frames.filter(
+      (f) => f.realTime > paused.at(-1)!.realTime && f.realTime < 8.9,
+    );
+    const stopped = stillHeld.filter((f) => f.speed === 0);
+    expect(stopped.length).toBeGreaterThan(WAIT / FRAME);
+    expect(
+      stillHeld
+        .slice(stillHeld.indexOf(stopped[0]))
+        .every((f) => f.speed === 0),
+    ).toBe(true);
+    // Then W once more: one more tile, as the rules would have it.
+    const tapW = (times: number) =>
+      playInCore(Array<Key>(times).fill("W")).state.ball;
+    const rolled = [1, 2, 3, 4, 5, 6].find(
+      (n) => JSON.stringify(tapW(n)) === JSON.stringify(stopped[0].arrived),
+    )!;
+    expect(rolled).toBeDefined();
+    expect(result.ball).toEqual(tapW(rolled + 1));
   });
 });
